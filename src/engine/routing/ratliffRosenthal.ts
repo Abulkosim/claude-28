@@ -219,35 +219,112 @@ export function quickLayout(layout: Layout, stops: Stop[]): Layout {
   return { ...layout, crossAisles: [ys[0], back] };
 }
 
-/** The stops of a trip and the depot, in the order the sweep wants them. */
+/** A trip and the depot, sorted for the sweep, to measure it many times against others with joinedLength(). */
 export interface Swept {
+  /** The aisles with something in them, left to right. */
   aisle: Float64Array;
+  /** For each aisle its first stop in `y`, and the end of the list. */
+  from: Int32Array;
+  /** For each aisle the longest stretch between two neighbouring stops. */
+  gap: Float64Array;
   y: Float64Array;
 }
 
-/** Sort a trip once, to measure it many times against others with joinedLength(). */
 export function sweepOrder(layout: Layout, stops: Stop[]): Swept {
   load(layout, stops);
-  return { aisle: itemAisle.slice(0, stops.length + 1), y: itemY.slice(0, stops.length + 1) };
+  const items = stops.length + 1;
+  const aisles = sweep(layout, items);
+  const gap = new Float64Array(aisles);
+  for (let g = 0; g < aisles; g++) {
+    for (let i = aisleFrom[g] + 1; i < aisleFrom[g + 1]; i++) gap[g] = Math.max(gap[g], itemY[i] - itemY[i - 1]);
+  }
+  return { aisle: aisleNo.slice(0, aisles), from: aisleFrom.slice(0, aisles + 1), gap, y: itemY.slice(0, items) };
 }
 
-/** Length of the shortest route through the stops of both trips. Merging two sorted lists beats sorting one. */
+/** The longest stretch between neighbours when the stops of one aisle in both trips are put together. */
+function sharedGap(a: Swept, g: number, b: Swept, h: number): number {
+  let i = a.from[g];
+  let j = b.from[h];
+  const n = a.from[g + 1];
+  const m = b.from[h + 1];
+  let y = Math.min(a.y[i], b.y[j]);
+  let gap = 0;
+  while (i < n || j < m) {
+    const to = j === m || (i < n && a.y[i] <= b.y[j]) ? a.y[i++] : b.y[j++];
+    if (to - y > gap) gap = to - y;
+    y = to;
+  }
+  return gap;
+}
+
+/**
+ * Length of the shortest route through the stops of both trips. Planning carts asks
+ * this millions of times, so it is written out: the same sums as in sweep(), aisle
+ * by aisle over two sorted lists, with nothing stored.
+ */
 export function joinedLength(layout: Layout, a: Swept, b: Swept): number {
-  const n = a.y.length;
-  const m = b.y.length;
-  reserve(n + m);
+  const front = layout.crossAisles[0];
+  const back = layout.crossAisles[1];
+  const pitch = layout.aislePitch;
+  const through = back - front;
+  const twice = 2 * through;
+  const n = a.aisle.length;
+  const m = b.aisle.length;
   let i = 0;
   let j = 0;
-  for (let k = 0; k < n + m; k++) {
-    if (j === m || (i < n && (a.aisle[i] < b.aisle[j] || (a.aisle[i] === b.aisle[j] && a.y[i] <= b.y[j])))) {
-      itemAisle[k] = a.aisle[i];
-      itemY[k] = a.y[i++];
+  let uu = 0;
+  let bk = 0;
+  let fr = 0;
+  let one = 0;
+  let two = 0;
+  let last = -1;
+  while (i < n || j < m) {
+    const nextA = i < n ? a.aisle[i] : Infinity;
+    const nextB = j < m ? b.aisle[j] : Infinity;
+    const aisle = nextA < nextB ? nextA : nextB;
+    let first: number;
+    let end: number;
+    let gap: number;
+    if (nextA === nextB) {
+      first = Math.min(a.y[a.from[i]], b.y[b.from[j]]);
+      end = Math.max(a.y[a.from[i + 1] - 1], b.y[b.from[j + 1] - 1]);
+      gap = sharedGap(a, i++, b, j++);
+    } else if (nextA < nextB) {
+      first = a.y[a.from[i]];
+      end = a.y[a.from[i + 1] - 1];
+      gap = a.gap[i++];
     } else {
-      itemAisle[k] = b.aisle[j];
-      itemY[k] = b.y[j++];
+      first = b.y[b.from[j]];
+      end = b.y[b.from[j + 1] - 1];
+      gap = b.gap[j++];
     }
+    const cb = 2 * (back - first);
+    const cf = 2 * (end - front);
+    const cg = 2 * (through - gap);
+    if (last < 0) {
+      uu = through;
+      bk = cb;
+      fr = cf;
+      one = twice;
+      two = cg;
+    } else {
+      const h = 2 * (aisle - last) * pitch;
+      const inUU = uu + h;
+      const inBack = Math.min(bk, one) + h;
+      const inFrnt = Math.min(fr, one) + h;
+      const inOne = one + 2 * h;
+      const inTwo = two + 2 * h;
+      const partial = Math.min(cb, cf, cg);
+      const either = Math.min(inBack, inFrnt);
+      uu = Math.min(inUU + partial, Math.min(either, inOne, inTwo) + through);
+      bk = inBack + cb;
+      fr = inFrnt + cf;
+      one = Math.min(inUU + through, inOne + partial, Math.min(either, inTwo) + twice);
+      two = Math.min(inFrnt + cb, inBack + cf, either + cg, inTwo + partial);
+    }
+    last = aisle;
   }
-  return finish(sweep(layout, n + m));
+  return Math.min(bk, fr, one);
 }
 
 /** Walk the sweep backwards and add the edges it chose. Returns the edge count. */

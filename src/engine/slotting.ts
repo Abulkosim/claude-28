@@ -14,6 +14,8 @@ export interface SlotInput {
   /** Best length of each tour before any swap. */
   best: number[];
   maxSwaps: number;
+  /** Steps for measuring, instead of what the size of the log allows. For tests. */
+  budget?: number;
 }
 
 export interface SlotResult {
@@ -21,6 +23,8 @@ export interface SlotResult {
   curve: number[];
   stops: Record<string, Stop>;
   exact: boolean;
+  /** See AuditResult.slotting.cut. */
+  cut: boolean;
 }
 
 /** A swap has to save at least this many metres over the whole log to be worth a line. */
@@ -32,24 +36,25 @@ const PARTNERS = 4;
  * any size is done in seconds. Counted and not timed: the same log has to give
  * the same swaps on a slow machine. A step is about 7 ns on a laptop. Ranking is
  * the first look at a pair, guessing the same with several blocks, where it is not
- * yet the true saving. When measuring
- * runs out, the best swaps have been found first.
+ * yet the true saving. When measuring runs out, the swaps that promised most have
+ * been looked at first, and the result says that it was cut.
  */
 const MAX_RANKING = 300_000_000;
 const MAX_GUESSING = 60_000_000;
 const MAX_MEASURING = 900_000_000;
 /** Trips and carts take longer on a big log, so there the swaps get less: this much less for each pick, but not under the floor. */
 const LESS_PER_PICK = 3_500;
-const MIN_MEASURING = 200_000_000;
+const MIN_MEASURING = 350_000_000;
 
 /** Steps to measure a trip of n distinct places on a floor with this many cross aisles. See measureBest. */
 function workOf(n: number, cross: number): number {
   if (cross === 2) return 30 + 8 * n;
-  if (cross === 3) return 400 + 80 * n;
-  if (cross === 4) return 3000 + 500 * n;
-  if (n <= HELD_KARP_MAX) return 100 + n * n * 2 ** n * 0.12;
+  const exhaustive = n <= HELD_KARP_MAX ? 100 + n * n * 2 ** n * 0.12 : Infinity;
+  if (cross === 3) return Math.min(exhaustive, 400 + 80 * n);
+  if (cross === 4) return Math.min(exhaustive, 3000 + 500 * n);
+  if (n <= HELD_KARP_MAX) return exhaustive;
   if (cross <= SWEEP_MAX_CROSS) return 40_000 + 3500 * n;
-  return 2000 + 36 * n * n;
+  return 2000 + 14 * n * n;
 }
 
 /** One trip with a swap made. */
@@ -148,11 +153,10 @@ export function slot(input: SlotInput, onProgress?: (done: number, total: number
    * The page needs an order for each trip and takes the best it finds. Swaps are
    * measured against the proven length, worked out when a long trip first needs it.
    */
-  const settled = new Uint8Array(tours.length);
+  const settled = Uint8Array.from(locsOf, (locs) => (oneBlock || locs.length <= HELD_KARP_MAX ? 1 : 0));
   const settle = (t: number): void => {
     if (settled[t]) return;
     settled[t] = 1;
-    if (oneBlock || locsOf[t].length <= HELD_KARP_MAX) return;
     const { length, order } = measureBest(layout, placesOf(t));
     luck += best[t] - length;
     best[t] = length;
@@ -168,11 +172,16 @@ export function slot(input: SlotInput, onProgress?: (done: number, total: number
   // With several blocks the ranking is only a guess, so on a huge log every few trips are enough for it.
   const every = oneBlock ? 1 : Math.ceil(pool.reduce((s, c) => s + quickWork(c), 0) / MAX_GUESSING);
   let live: Candidate[] = [];
+  /** Pairs the budget did not reach. */
+  const missed: Candidate[] = [];
   let work = 0;
   // Best guesses first, so on a huge log it is the weakest pairs that go unranked.
   for (const c of pool) {
     if (oneBlock) work += quickWork(c);
-    if (work > MAX_RANKING) break;
+    if (work > MAX_RANKING) {
+      missed.push(...pool.slice(pool.indexOf(c)));
+      break;
+    }
     exchange(c);
     c.trips = c.tours
       .filter((_, k) => k % every === 0)
@@ -210,7 +219,7 @@ export function slot(input: SlotInput, onProgress?: (done: number, total: number
     c.measuredAt = swaps.length;
   };
 
-  let left = Math.max(MIN_MEASURING, MAX_MEASURING - LESS_PER_PICK * picks.length);
+  let left = input.budget ?? Math.max(MIN_MEASURING, MAX_MEASURING - LESS_PER_PICK * picks.length);
   while (swaps.length < maxSwaps) {
     let c: Candidate | undefined;
     for (const x of live) if (!c || x.gain > c.gain) c = x;
@@ -221,6 +230,7 @@ export function slot(input: SlotInput, onProgress?: (done: number, total: number
       if (need > left) {
         // Too much for what is left. A pair that touches fewer trips may still fit.
         live = live.filter((x) => x !== c);
+        missed.push(c);
         continue;
       }
       left -= need;
@@ -246,7 +256,10 @@ export function slot(input: SlotInput, onProgress?: (done: number, total: number
     onProgress?.(swaps.length, maxSwaps);
   }
 
-  return { swaps, curve, stops: Object.fromEntries(codes.map((c, i) => [c, at[i]])), exact };
+  // A missed pair is no loss when the list is full, or when a swap has used one of its locations.
+  const taken = new Set(swaps.flatMap((s) => [s.a, s.b]));
+  const cut = swaps.length < maxSwaps && missed.some((c) => !taken.has(codes[c.a]) && !taken.has(codes[c.b]));
+  return { swaps, curve, stops: Object.fromEntries(codes.map((c, i) => [c, at[i]])), exact, cut };
 }
 
 /** Pairs worth measuring, most promising first. */

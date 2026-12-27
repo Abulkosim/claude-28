@@ -3,6 +3,7 @@ import { audit } from "./audit";
 import { routeLength } from "./layout";
 import { heldKarp } from "./routing/heldKarp";
 import { measureBest, routeBest } from "./routing/index";
+import { slot } from "./slotting";
 import { DEFAULT_PARAMS, type AuditInput, type AuditParams, type Layout, type Pick, type Progress, type Stop, type Tour } from "./types";
 
 const DAY0 = Date.UTC(2026, 2, 2, 8);
@@ -94,11 +95,13 @@ function checkInvariants(input: AuditInput): ReturnType<typeof audit> {
     expect(t.walked).toBeCloseTo(routeLength(layout, at), 6);
     expect(t.walked).toBeGreaterThanOrEqual(t.best - 1e-6);
     expect(t.sShape).toBeGreaterThanOrEqual(t.best - 1e-6);
+    expect(t.sorted).toBeGreaterThanOrEqual(t.best - 1e-6);
   });
 
   // Totals.
   expect(m.walked).toBeCloseTo(sum(r.tours.map((t) => t.walked)), 6);
   expect(m.sShape).toBeCloseTo(sum(r.tours.map((t) => t.sShape)), 6);
+  expect(m.sorted).toBeCloseTo(sum(r.tours.map((t) => t.sorted)), 6);
   expect(m.best).toBeCloseTo(sum(r.tours.map((t) => t.best)), 6);
   expect(sum(r.pickers.map((p) => p.walked))).toBeCloseTo(m.walked, 6);
   expect(sum(r.pickers.map((p) => p.best))).toBeCloseTo(m.best, 6);
@@ -218,7 +221,7 @@ describe("audit", () => {
 
   it("an empty log", () => {
     const r = audit({ ...warehouse({ tours: 1, picksPerTour: 2 }), picks: [], tours: [] });
-    expect(r.metres).toEqual({ walked: 0, sShape: 0, best: 0, batched: 0, slotted: 0, combined: 0, combinedUses: "none" });
+    expect(r.metres).toEqual({ walked: 0, sShape: 0, sorted: 0, sortRule: "aisle-bay", best: 0, batched: 0, slotted: 0, combined: 0, combinedUses: "none" });
     expect(r.slotting.swaps).toEqual([]);
   });
 
@@ -231,7 +234,7 @@ describe("audit", () => {
     const tours = picks.map((p, i): Tour => ({ id: `${i}`, picker: "Ana", start: p.t, end: p.t, picks: [i], orders: [p.order] }));
     const r = audit({ layout, stops, picks, tours, params: DEFAULT_PARAMS });
     // 10 across, 10 up, and back: 40 m a trip.
-    expect(r.metres).toEqual({ walked: 160, sShape: 160, best: 160, batched: 40, slotted: 8, combined: 2, combinedUses: "carts+slots" });
+    expect(r.metres).toEqual({ walked: 160, sShape: 160, sorted: 160, sortRule: "aisle-bay", best: 160, batched: 40, slotted: 8, combined: 2, combinedUses: "carts+slots" });
     expect(r.slotting.swaps).toEqual([{ a: "far", b: "near", aVisits: 4, bVisits: 0, gain: 152 }]);
     expect(r.batching.tours[0].orders).toEqual(["O0", "O1", "O2", "O3"]);
   });
@@ -304,8 +307,113 @@ describe("working days", () => {
     ["three night shifts", [[22, 8], [46, 8], [70, 8]], 3],
     ["four days around the clock", [[0, 96]], 4],
     ["a long lunch is still the same day", [[6, 4], [13, 4]], 1],
+    ["five night shifts", [[22, 8], [46, 8], [70, 8], [94, 8], [118, 8]], 5],
+    ["a split day, five hours apart", [[6, 4], [15, 4]], 1],
+    ["three split days", [[6, 4], [15, 4], [30, 4], [39, 4], [54, 4], [63, 4]], 3],
+    ["two shifts back to back", [[6, 8], [14, 8]], 1],
+    ["round the clock, and the last trip ends ten minutes late", [[6, 24 + 1 / 6]], 1],
+    ["Monday morning to Saturday morning in three shifts, eight minutes over", [[6, 120 + 1 / 6]], 5],
+    ["a week around the clock", [[0, 168]], 7],
+    ["a week around the clock, and one shift after the weekend", [[0, 120], [174, 8]], 6],
   ] as [string, [number, number][], number][])("%s", (_, parts, days) => {
     expect(audit(shifts(...parts)).counts.days).toBe(days);
+  });
+});
+
+describe("sorting the pick list by one fixed rule", () => {
+  /** The same log with every trip's picks put in some order. */
+  const reordered = (input: AuditInput, key: (s: Stop) => [number, number]): AuditInput => ({
+    ...input,
+    tours: input.tours.map((t) => ({
+      ...t,
+      picks: [...t.picks].sort((p, q) => {
+        const a = key(input.stops[input.picks[p].loc]);
+        const b = key(input.stops[input.picks[q].loc]);
+        return a[0] - b[0] || a[1] - b[1];
+      }),
+    })),
+  });
+  const rules = {
+    "aisle-bay": (): ((s: Stop) => [number, number]) => (s) => [s.aisle, s.y],
+    /** Aisle numbers from the door's side: up the first, down the second. */
+    serpentine: (l: Layout): ((s: Stop) => [number, number]) => (s) => {
+      const k = 2 * l.depotAisle > l.aisles - 1 ? l.aisles - 1 - s.aisle : s.aisle;
+      return [k, k % 2 ? -s.y : s.y];
+    },
+  };
+  const floors: [string, Partial<Shape>, number][] = [
+    ["one block", {}, 0],
+    ["one block, the door on the right", {}, 11],
+    ["one block, the door near the right", {}, 7],
+    ["two blocks", { crossAisles: [0, 15, 30] }, 0],
+    ["three blocks", { crossAisles: [0, 10, 20, 30] }, 4],
+  ];
+
+  it.each(floors)("is the better of the two rules, walked as sorted: %s", (_, shape, depotAisle) => {
+    const seen = new Set<string>();
+    for (const picksPerTour of [2, 4, 12, 40]) {
+      const input = warehouse({ tours: 40, picksPerTour, ...shape, params: { maxSwaps: 0 } });
+      input.layout.depotAisle = depotAisle;
+      const plain = audit(reordered(input, rules["aisle-bay"]())).tours.map((t) => t.walked);
+      const serpentine = audit(reordered(input, rules.serpentine(input.layout))).tours.map((t) => t.walked);
+      const { metres, tours } = checkInvariants(input);
+      expect(metres.sorted).toBeCloseTo(Math.min(sum(plain), sum(serpentine)), 6);
+      // The same total added up in another order can differ in the last digit.
+      const better = sum(plain) <= sum(serpentine) + 1e-6 ? plain : serpentine;
+      expect(metres.sortRule).toBe(better === plain ? "aisle-bay" : "serpentine");
+      tours.forEach((t, i) => expect(t.sorted).toBeCloseTo(better[i], 6));
+      seen.add(metres.sortRule);
+    }
+    expect(seen).toContain("serpentine");
+  });
+
+  it("a list that is sorted already gains nothing from sorting, although an S-shape walk would be shorter", () => {
+    const input = reordered(warehouse({ tours: 60, picksPerTour: 3 }), rules["aisle-bay"]());
+    const { metres } = audit(input);
+    expect(metres.sortRule).toBe("aisle-bay");
+    expect(metres.sorted).toBe(metres.walked);
+    expect(metres.sShape).toBeLessThan(metres.walked);
+  });
+
+  it("can be longer than what was walked, and says so", () => {
+    // Up the first aisle, down the third. A fixed rule takes both the same way.
+    const { metres } = audit(log([[[0, "a", 0, 2], [1, "a", 0, 28], [2, "a", 2, 28], [3, "a", 2, 2]]], { maxSwaps: 0 }, floor([0, 30], 3)));
+    expect(metres.walked).toBe(metres.best);
+    expect(metres.sorted).toBeGreaterThan(metres.walked);
+  });
+
+  it("leaves out dropped picks", () => {
+    const input = warehouse({ tours: 30, picksPerTour: 6 });
+    const without = structuredClone(input);
+    without.picks[3].t = NaN;
+    const tours = input.tours.map((t) => ({ ...t, picks: t.picks.filter((p) => p !== 3) }));
+    expect(audit(without).metres.sorted).toBe(audit({ ...input, tours }).metres.sorted);
+  });
+});
+
+describe("a swap search that ran out of budget", () => {
+  const input = warehouse({ tours: 200, picksPerTour: 8, crossAisles: [0, 15, 30] });
+  const search = (more: { maxSwaps?: number; budget?: number }) =>
+    slot({ ...input, stops: new Map(Object.entries(input.stops)), best: audit({ ...input, params: { ...input.params, maxSwaps: 0 } }).tours.map((t) => t.best), maxSwaps: 40, ...more });
+
+  it("says so", () => {
+    const short = search({ budget: 200_000 });
+    const full = search({});
+    expect(short.swaps.length).toBeLessThan(full.swaps.length);
+    expect(short.cut).toBe(true);
+    expect(search({ budget: 0 })).toMatchObject({ swaps: [], cut: true });
+  });
+
+  it("says nothing when it finished, or when the list is full", () => {
+    // More swaps asked for than there are worth making.
+    const all = search({ maxSwaps: 400 });
+    expect(all.swaps.length).toBeLessThan(400);
+    expect(all.cut).toBe(false);
+    expect(search({ maxSwaps: 0 })).toMatchObject({ swaps: [], cut: false });
+    const one = search({ maxSwaps: 1, budget: 3_000_000 });
+    expect(one.swaps).toHaveLength(1);
+    expect(one.cut).toBe(false);
+    expect(audit(input).slotting.cut).toBe(false);
   });
 });
 

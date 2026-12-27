@@ -1,9 +1,11 @@
-import { DEFAULT_PARAMS, type AuditInput, type AuditParams, type AuditResult, type PickerResult, type Progress, type Stop, type TourResult } from "./types";
+import { DEFAULT_PARAMS, type AuditInput, type AuditParams, type AuditResult, type PickerResult, type Progress, type SortRule, type Stop, type TourResult } from "./types";
 import { batch, type BestRoute } from "./batching";
 import { routeBest, routeRecorded, routeSShape } from "./routing/index";
+import { sortedLength } from "./routing/sorted";
 import { slot } from "./slotting";
 
 const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
 /** Nobody picks for this long: the shift is over. */
 const PAUSE = 4 * HOUR;
 /** Savings below this are rounding. */
@@ -55,9 +57,11 @@ export function audit(input: AuditInput, onProgress?: (p: Progress) => void, pre
   const same = previous && previous.tours.length === tours.length && previous.counts.picks === counted.length ? previous : undefined;
 
   // Routes.
-  const metres: AuditResult["metres"] = { walked: 0, sShape: 0, best: 0, batched: 0, slotted: 0, combined: 0, combinedUses: "none" };
+  const metres: AuditResult["metres"] = { walked: 0, sShape: 0, sorted: 0, sortRule: "aisle-bay", best: 0, batched: 0, slotted: 0, combined: 0, combinedUses: "none" };
   const pickers = new Map<string, PickerResult>();
   let proven = 0;
+  /** Metres of each trip by each fixed sort. Which one counts is known when all are walked. */
+  const bySort: Record<SortRule, number[]> = { "aisle-bay": [], serpentine: [] };
   const onRoutes = progress("routes");
   onRoutes(0, tours.length);
   const routes = tours.map((tour, t): TourResult => {
@@ -70,12 +74,15 @@ export function audit(input: AuditInput, onProgress?: (p: Progress) => void, pre
       result = {
         walked,
         sShape,
+        sorted: 0,
         // The same metres added in another order can differ in the last digit, and waste must not come out as -0.
         best: Math.min(length, walked, sShape),
         bestOrder: positions ? order.map((k) => positions[t][k]) : order,
         exact,
         method,
       };
+      bySort["aisle-bay"].push(sortedLength(layout, at, "aisle-bay"));
+      bySort.serpentine.push(sortedLength(layout, at, "serpentine"));
     }
     metres.walked += result.walked;
     metres.sShape += result.sShape;
@@ -90,6 +97,16 @@ export function audit(input: AuditInput, onProgress?: (p: Progress) => void, pre
     onRoutes(t + 1, tours.length);
     return result;
   });
+
+  if (same) {
+    metres.sorted = same.metres.sorted;
+    metres.sortRule = same.metres.sortRule;
+  } else {
+    const total = (rule: SortRule): number => bySort[rule].reduce((s, l) => s + l, 0);
+    if (total("serpentine") < total("aisle-bay") - EPS) metres.sortRule = "serpentine";
+    metres.sorted = total(metres.sortRule);
+    routes.forEach((r, t) => (r.sorted = bySort[metres.sortRule][t]));
+  }
 
   // Carts. With no orders to regroup, or no clock to say which ones start together, `tours` stays empty.
   const withOrder = counted.reduce((n, p) => n + (p.order !== "" ? 1 : 0), 0);
@@ -190,12 +207,16 @@ function checked(params: AuditParams): AuditParams {
 
 /** See AuditResult.counts.days. `times` are in order. */
 function workingDays(times: Float64Array): number {
-  let days = 0;
+  // A shift belongs to the date in its middle: then a night shift is one day, and a split day too.
+  const dates = new Set<number>();
+  let long = 0;
   for (let i = 0; i < times.length; ) {
     let end = i;
     while (end + 1 < times.length && times[end + 1] - times[end] < PAUSE) end++;
-    days += Math.max(1, Math.ceil((times[end] - times[i]) / (24 * HOUR)));
+    const length = times[end] - times[i];
+    if (length <= DAY) dates.add(Math.floor((times[i] + length / 2) / DAY));
+    else long += Math.round(length / DAY);
     i = end + 1;
   }
-  return days;
+  return dates.size + long;
 }

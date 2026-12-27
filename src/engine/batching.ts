@@ -223,17 +223,27 @@ function merger(input: BatchInput): (carts: Cart[]) => Cart[] {
     let open = Array.from({ length: n }, (_, i) => i).filter((i) => carts[i].size < cartOrders);
     const gone = new Uint8Array(n);
 
-    const fits = (a: Cart, b: Cart): boolean =>
-      a.size + b.size <= cartOrders &&
-      Math.max(a.to, b.to) - Math.min(a.from, b.from) <= windowMs &&
-      Math.max(a.orderTo, b.orderTo) - Math.min(a.orderFrom, b.orderFrom) <= windowMs;
+    // The numbers that say who fits with whom, side by side in memory: every pair is asked.
+    const size = new Float64Array(n);
+    const from = new Float64Array(n);
+    const to = new Float64Array(n);
+    const orderFrom = new Float64Array(n);
+    const orderTo = new Float64Array(n);
+    const note = (i: number): void => {
+      ({ size: size[i], from: from[i], to: to[i], orderFrom: orderFrom[i], orderTo: orderTo[i] } = now[i]);
+    };
+    for (let i = 0; i < n; i++) note(i);
+    const fits = (i: number, j: number): boolean =>
+      size[i] + size[j] <= cartOrders &&
+      Math.max(to[i], to[j]) - Math.min(from[i], from[j]) <= windowMs &&
+      Math.max(orderTo[i], orderTo[j]) - Math.min(orderFrom[i], orderFrom[j]) <= windowMs;
 
     // Most pairs can't win, and it shows without routing them: a joined trip is
     // at least as long as the longer of the two, so it saves at most the shorter
     // one. Pairs start with that limit, stored as a negative number, and are
     // routed only when the limit beats the best partner found so far.
     const unmeasured = (i: number, j: number): void => {
-      saving[i * n + j] = saving[j * n + i] = fits(now[i], now[j]) ? -Math.min(length[i], length[j]) : 0;
+      saving[i * n + j] = saving[j * n + i] = fits(i, j) ? -Math.min(length[i], length[j]) : 0;
     };
     const offer = (i: number, j: number): void => {
       let s = saving[i * n + j];
@@ -271,6 +281,7 @@ function merger(input: BatchInput): (carts: Cart[]) => Cart[] {
       const j = bestWith[i];
       gone[j] = 1;
       now[i] = together([now[i], now[j]]);
+      note(i);
       members[i].push(...members[j]);
       const full = now[i].size >= cartOrders;
       open = open.filter((k) => k !== j && !(full && k === i));
@@ -304,4 +315,4 @@ function merger(input: BatchInput): (carts: Cart[]) => Cart[] {
   };
 }
 
-const NOTHING = { aisle: new Float64Array(0), y: new Float64Array(0) };
+const NOTHING = { aisle: new Float64Array(0), from: new Int32Array(1), gap: new Float64Array(0), y: new Float64Array(0) };

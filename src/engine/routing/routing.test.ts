@@ -7,6 +7,7 @@ import { stateCount, sweepLength } from "./blocks";
 import { heldKarp } from "./heldKarp";
 import { measureBest, routeBest, routeRecorded, routeSShape } from "./index";
 import { localSearch } from "./localSearch";
+import { sortedLength } from "./sorted";
 import { joinedLength, ratliffRosenthal, ratliffRosenthalLength, sweepOrder } from "./ratliffRosenthal";
 
 interface Case {
@@ -196,6 +197,63 @@ describe("the sweep over several blocks", () => {
     expect(found / proven).toBeLessThan(1.05);
   }, 60_000);
 
+  describe("regression: four blocks, all five cross aisles walked twice or nearly", () => {
+    // Nine or ten walks between two aisles had no price, so the sweep left them out
+    // and called a longer route the shortest. Rare: the aisles have to be close
+    // together and the blocks deep, or another route is shorter anyway.
+    const floor = (aisles: number, aislePitch: number, depotAisle: number, crossAisles: number[]): Layout => ({ aisles, aislePitch, crossAisles, depotAisle, aisleWidth: 1.6, crossAisleWidth: 2.4 });
+    const found: [string, Layout, [number, number][]][] = [
+      ["seed 1983719275", floor(14, 0.2000000000000004, 6, [0, 12, 24, 36, 48]), [
+        [0, 4.8], [2, 48], [1, 28.8], [2, 14.4], [3, 14.4], [1, 4.8], [0, 38.4], [0, 28.8], [2, 33.6], [0, 0], [1, 38.4], [0, 5e-324], [0, 1e-323],
+      ]],
+      ["seed -215033750", floor(8, 0.6518138885040624, 7, [1.5, 13.5, 25.5, 37.5, 49.5]), [
+        [6, 39.9], [6, 30.3], [5, 35.1], [3, 6.366187973957899], [4, 49.49999999999432], [5, 15.9], [7, 39.9], [7, 27.900000499999983], [3, 13.5],
+        [2, 8.654646454184546], [6, 12.700424902856781], [7, 10.589254191554263], [2, 15.9], [5, 1.5000000005000003], [1, 1.500000000000001],
+        [2, 3.1961425057105557], [5, 5.574828473748574],
+      ]],
+      ["seed -2005296838", floor(8, 0.21003962763180303, 3, [1.5, 14.250923138246787, 26.250923138246787, 38.25092313824679, 44.88139914715274]), [
+        [0, 28.158958871187043], [1, 31.866979403006916], [2, 40.54325923243747], [0, 17.521186830549], [2, 5.838139914715274], [3, 1.9200797552635829],
+        [0, 1.5], [0, 14.514419744145822], [4, 27.528839488291645], [1, 18.852559658861097], [1, 44.88139914715274], [6, 40.54325923243747], [1, 1.5],
+      ]],
+    ];
+    it.each(found)("%s: not longer than a route that was found", (_, layout, places) => {
+      const stops = places.map(([aisle, y]) => ({ aisle, y }));
+      const best = routeBest(layout, stops);
+      checkRoute({ layout, stops }, best);
+      expect(sweepLength(layout, stops)).toBeLessThanOrEqual(best.length + 1e-9);
+      expect(measureBest(layout, stops).length).toBeLessThanOrEqual(best.length + 1e-9);
+    });
+
+    it("the first of them without its two doubled stops: what Held-Karp proves", () => {
+      const [, layout, places] = found[0];
+      const stops = places.slice(0, -2).map(([aisle, y]) => ({ aisle, y }));
+      near(heldKarp(layout, stops).length, 105.6);
+      near(sweepLength(layout, stops), 105.6);
+    });
+
+    it("trips much like the first: what Held-Karp proves", async () => {
+      // Trips drawn at random hardly ever need such a route, so these are drawn around one that does.
+      const [, layout, places] = found[0];
+      await fc.assert(
+        fc.property(fc.double({ min: 0.05, max: 0.6, noNaN: true }), fc.array(fc.double({ min: -2, max: 2, noNaN: true }), { minLength: 11, maxLength: 11 }), (aislePitch, moves) => {
+          const stops = moves.map((dy, i) => ({ aisle: places[i][0], y: Math.min(48, Math.max(0, places[i][1] + dy)) }));
+          near(sweepLength({ ...layout, aislePitch }, stops), heldKarp({ ...layout, aislePitch }, stops).length);
+        }),
+        { numRuns: 500 },
+      );
+    }, 60_000);
+
+    it("close aisles, long trips: never beaten by local search", async () => {
+      await fc.assert(
+        fc.property(cases({ blocks: [4, 4], aisles: 14, stops: [13, 40] }), (c) => {
+          const layout = { ...c.layout, aislePitch: c.layout.aislePitch / 10 };
+          expect(sweepLength(layout, c.stops)).toBeLessThanOrEqual(localSearch(layout, c.stops).length + 1e-6);
+        }),
+        { numRuns: 1500 },
+      );
+    }, 60_000);
+  });
+
   it("tells equal states apart from different ones: the number of states stays put", () => {
     expect([3, 4, 5].map(stateCount)).toEqual([24, 112, 568]);
   });
@@ -272,6 +330,27 @@ describe("every method", () => {
     expect(r.method).toBe("held-karp");
     near(r.length, bruteForce({ layout, stops }));
   });
+});
+
+describe("very long trips", () => {
+  /** Places all over a floor of 60 aisles, in no order. */
+  const trip = (blocks: number, n: number): Case => {
+    const crossAisles = Array.from({ length: blocks + 1 }, (_, i) => i * 24);
+    const layout: Layout = { aisles: 60, aislePitch: 3.4, crossAisles, depotAisle: 0, aisleWidth: 1.6, crossAisleWidth: 2.4 };
+    const stops = Array.from({ length: n }, (_, i) => ({ aisle: (i * 7919) % 60, y: ((i * 104_729) % 99_991) / 99_991 * blocks * 24 }));
+    return { layout, stops };
+  };
+
+  // The search used to grow with the square of the trip, and a log of whole shifts did not come back.
+  it.each([[2, 20_000], [3, 20_000], [5, 20_000], [3, 2_500], [3, 600], [5, 1_000], [5, 400]])("%i blocks, %i places: done in time, and no longer than the rules", (blocks, n) => {
+    const c = trip(blocks, n);
+    const r = routeBest(c.layout, c.stops);
+    checkRoute(c, r);
+    expect(r.length).toBeLessThanOrEqual(routeSShape(c.layout, c.stops).length);
+    expect(r.length).toBeLessThan(routeRecorded(c.layout, c.stops).length);
+    for (const rule of ["aisle-bay", "serpentine"] as const) expect(r.length).toBeLessThanOrEqual(sortedLength(c.layout, c.stops, rule) + 1e-6);
+    expect(routeBest(c.layout, c.stops)).toEqual(r);
+  }, 4_000);
 });
 
 describe("S-shape", () => {

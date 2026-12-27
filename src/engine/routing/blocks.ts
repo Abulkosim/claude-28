@@ -159,7 +159,8 @@ export function canSweep(layout: Layout, stops: Stop[]): boolean {
 // Scratch for the cost of each state, reused between calls.
 let cost = new Float64Array(0);
 let next = new Float64Array(0);
-const price = new Float64Array(COSTS);
+/** By the kind of walk inside a block, or by the number of edges between two aisles: up to two on every cross aisle. */
+const price = new Float64Array(Math.max(COSTS, 2 * SWEEP_MAX_CROSS + 1));
 
 /** Length of the shortest route. Exact for any number of stops. */
 export function sweepLength(layout: Layout, stops: Stop[]): number {
@@ -180,7 +181,7 @@ export function sweepLength(layout: Layout, stops: Stop[]): number {
     const aisle = all[i].aisle;
     if (i > 0) {
       const width = (aisle - all[i - 1].aisle) * layout.aislePitch;
-      for (let edges = 0; edges < COSTS; edges++) price[edges] = edges * width;
+      for (let edges = 0; edges <= 2 * ys.length; edges++) price[edges] = edges * width;
       step(steps.count, steps.across);
     }
     for (let b = 0; b < blocks; b++) {

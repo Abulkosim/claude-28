@@ -23,6 +23,8 @@ export function NumberField({ value, onChange, min, max, step, label, unit, id, 
   const show = (v: number) => f.plain(v);
   const [draft, setDraft] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  /** What was typed could not stand, so the field says what can. */
+  const [refused, setRefused] = useState(false);
   const clamp = (v: number) => Math.min(max, Math.max(min, Math.round(v * 1e6) / 1e6));
 
   useEffect(() => setDraft(null), [value]);
@@ -30,12 +32,14 @@ export function NumberField({ value, onChange, min, max, step, label, unit, id, 
   const nudge = (dir: number) => {
     const from = draft === null ? value : (parseNumber(draft) ?? value);
     setDraft(null);
+    setRefused(false);
     onChange(clamp(from + dir * step));
   };
   const commit = () => {
     if (draft === null) return;
     const v = parseNumber(draft);
     setDraft(null);
+    setRefused(v === null || clamp(v) !== Math.round(v * 1e6) / 1e6);
     if (v !== null) onChange(clamp(v));
   };
   const onKey = (e: KeyboardEvent) => {
@@ -52,10 +56,10 @@ export function NumberField({ value, onChange, min, max, step, label, unit, id, 
 
   const step_ = "grid w-9 shrink-0 place-items-center text-quiet transition-colors duration-150 hover:text-ink disabled:opacity-40 pointer-coarse:w-11 [&_svg]:size-4";
   return (
-    <div
+    <span className={cn("inline-grid gap-1", className)}>
+    <span
       className={cn(
         "inline-flex h-10 items-stretch rounded-control border border-rule bg-lift transition-[border-color] duration-150 hover:border-ink/35 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-ink has-[input:disabled]:opacity-40 pointer-coarse:h-11",
-        className,
       )}
     >
       <button type="button" tabIndex={-1} className={step_} aria-label={t.ui.less(label)} disabled={disabled || value <= min} onClick={() => nudge(-1)}>
@@ -76,7 +80,10 @@ export function NumberField({ value, onChange, min, max, step, label, unit, id, 
           value={draft ?? show(value)}
           size={Math.max(2, (draft ?? show(value)).length)}
           onFocus={(e) => e.currentTarget.select()}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setRefused(false);
+          }}
           onBlur={commit}
           onKeyDown={onKey}
           className={cn("field-sizing-content min-w-[2ch] max-w-24 bg-transparent font-medium outline-none", unit ? "text-right" : "text-center")}
@@ -86,6 +93,10 @@ export function NumberField({ value, onChange, min, max, step, label, unit, id, 
       <button type="button" tabIndex={-1} className={step_} aria-label={t.ui.more(label)} disabled={disabled || value >= max} onClick={() => nudge(1)}>
         <Plus />
       </button>
-    </div>
+    </span>
+    <span role="status" className={cn("text-right text-xs", !refused && "sr-only")}>
+      {refused && t.ui.range(show(min), show(max))}
+    </span>
+    </span>
   );
 }

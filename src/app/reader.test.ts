@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_PARAMS } from "../engine/types";
+import { sortSaves } from "./money";
 import * as reader from "./reader";
 import type { Opened, Settings, Source } from "./seam";
 
@@ -16,8 +17,32 @@ describe("the files a person drops", () => {
     const s: Source = { id: "sample", file: null };
     const o = await open(s);
     const { result: r } = await count(s, o);
-    expect(o).toMatchObject({ sample: true, rows: 4168 });
-    expect([r.metres.walked, r.metres.best].map(Math.round)).toEqual([207278, 180056]);
+    expect(o).toMatchObject({ sample: true, rows: 4006 });
+    expect([r.metres.walked, r.metres.best].map(Math.round)).toEqual([197839, 135626]);
+  });
+  it("counts again with other carts and swaps, and gets what a fresh count gets", async () => {
+    const s = fixture("sklad-smena.csv");
+    const o = await open(s);
+    const other = { cartOrders: 2, batchWindowMin: 10, maxSwaps: 5 };
+    await count(s, o);
+    const { result: again } = await reader.count(s, o.settings, other, quiet);
+    const { result: fresh } = await reader.count({ ...s, id: "the same, never seen" }, o.settings, other, quiet);
+    expect(again.metres).toEqual(fresh.metres);
+    expect(again.slotting.swaps).toEqual(fresh.slotting.swaps);
+  });
+  it("tells a plain sort of the list from the shortest order for each trip", async () => {
+    const sorted = async (name: string) => {
+      const s = fixture(name);
+      const { result } = await count(s, await open(s));
+      return [sortSaves(result.metres), result.metres.walked - result.metres.best].map((v) => v && Math.round(v / 100) / 10);
+    };
+    expect(await sorted("split-columns.csv")).toEqual([2.1, 3.9]);
+    expect((await sorted("already-good.csv"))[0]).toBeNull();
+  });
+  it("counts every row that is not in the numbers", async () => {
+    const lines = Array.from({ length: 40 }, (_, i) => `2026-10-13 08:${10 + i},Ann,O${i >> 2},${"ABCD"[i % 4]}-${1 + (i % 9)}-1`);
+    const s = text("lossy.csv", ["time,picker,order,location", ...lines, "yesterday,Ann,O9,A-1-1", "2026-10-13 09:00,Ann,O9,"].join("\n"));
+    expect((await count(s, await open(s))).lost).toBe(2);
   });
   it("joins a location that is split over three columns", async () => {
     const s = fixture("split-columns.csv");

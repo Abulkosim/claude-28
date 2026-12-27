@@ -1,12 +1,12 @@
 import { useMemo, useState, type ReactNode } from "react";
-import type { Counted } from "../data";
-import { Rich, useT } from "../i18n";
-import { NOTHING, worth } from "../money";
+import { Floor, type Counted } from "../data";
+import { fill, Rich, useT } from "../i18n";
+import { NOTHING, sortSaves, worth } from "../money";
 import { useStore } from "../store";
 import { Button } from "../ui/button";
 import { cn } from "../ui/cn";
 import { NumberField } from "../ui/number-field";
-import { Editable, Field, Plan, Qty, Section } from "./parts";
+import { Editable, Field, Qty, Section, useAssumptions, useFloorLabels } from "./parts";
 
 /** The columns of the ledger, shared by its head and its rows. */
 const COLS = "grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 lg:grid-cols-[minmax(0,1.25fr)_9.5rem_8.5rem_minmax(0,1.35fr)] lg:gap-x-8";
@@ -14,38 +14,48 @@ const COLS = "grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 lg:grid-cols-[minmax(0
 export function Levers({ counted }: { counted: Counted }) {
   const { t, f } = useT();
   const { metres: m, counts, batching, slotting } = counted.result;
-  const a = useStore((s) => s.assumptions);
+  const a = useAssumptions();
   const params = useStore((s) => s.params);
   const recounting = useStore((s) => s.recounting);
   const setParams = useStore((s) => s.setParams);
   const [open, setOpen] = useState(false);
   const field = "w-36 shrink-0";
+  const day = (saved: number) => f.sum(worth(saved, counts.days, a).perDay, a.currency);
+  const sorted = sortSaves(m);
 
-  const row = (name: string, saved: number, takes: ReactNode, opts: { stale?: boolean; total?: boolean } = {}) => (
-    <div role="row" className={cn(COLS, "items-baseline border-b border-rule py-4", opts.total && "border-b-0")}>
-      <h3 role="rowheader" className={cn("text-base font-medium lg:text-lg", opts.total && "font-semibold")}>
-        {name}
-      </h3>
-      <span role="cell" className={cn("condensed text-right text-xl transition-opacity duration-150", opts.stale && recounting && "opacity-35")}>
-        <Qty q={f.metres(saved, "km")} sign={Math.round(saved / 100) > 0 ? "−" : ""} />
-      </span>
-      <span role="cell" className={cn("whitespace-nowrap text-right text-sm transition-opacity duration-150 max-lg:col-start-2 lg:text-base", opts.stale && recounting && "opacity-35")}>
-        {f.sum(worth(saved, counts.days, a).perDay, a.currency)}
-        <span className="text-quiet lg:hidden"> {t.report.perDay}</span>
-      </span>
-      <div role="cell" className="text-sm text-quiet max-lg:col-start-1 max-lg:row-start-2 max-lg:pt-1">
-        {takes}
+  const row = (name: string, saved: number | null, takes: ReactNode, opts: { stale?: boolean; total?: boolean; last?: boolean } = {}) => {
+    const fade = cn("transition-opacity duration-150", opts.stale && recounting && "opacity-35");
+    return (
+      <div role="row" className={cn(COLS, "items-baseline py-3.5", opts.total ? "mt-3 border-t-2 border-ink pt-5" : !opts.last && "border-b border-rule")}>
+        <h3 role="rowheader" className={cn("text-base font-medium lg:text-lg", opts.total && "text-lg font-semibold")}>
+          {name}
+        </h3>
+        <span role="cell" className={cn("condensed text-right", opts.total ? "text-2xl" : "text-xl", fade)}>
+          {/* The head of the column says the unit where there is a head. */}
+          {saved !== null && <Qty q={f.metres(saved, "km")} sign={Math.round(saved / 100) > 0 ? "−" : ""} unitClass="lg:sr-only" />}
+        </span>
+        <span role="cell" className={cn("whitespace-nowrap text-right text-sm max-lg:col-start-2 max-lg:text-quiet lg:text-base", opts.total && "lg:text-lg lg:font-medium", fade)}>
+          {saved !== null && (
+            <>
+              <span className="max-lg:hidden">{day(saved)}</span>
+              <span className="lg:hidden">{t.report.perDay(day(saved))}</span>
+            </>
+          )}
+        </span>
+        <div role="cell" className={cn("text-pretty text-sm text-quiet max-lg:col-start-1 max-lg:row-start-2 max-lg:pt-1", saved === null && "max-lg:col-span-2")}>
+          {takes}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
-    <Section title={t.levers.title} note={t.levers.note}>
+    <Section id="ways" title={t.levers.title} note={t.levers.note} className="mt-14 sm:mt-14">
       <div role="table" aria-label={t.levers.title} aria-busy={recounting} className="mt-5">
         <div role="row" className={cn(COLS, "border-b border-rule pb-2 text-xs text-quiet max-lg:sr-only")}>
           <span role="columnheader">{t.levers.way}</span>
           <span role="columnheader" className="text-right">
-            {t.levers.metres}
+            {f.inUnit(t.levers.metres, f.units.km)}
           </span>
           <span role="columnheader" className="text-right">
             {t.levers.worth}
@@ -53,25 +63,26 @@ export function Levers({ counted }: { counted: Counted }) {
           <span role="columnheader">{t.levers.takes}</span>
         </div>
 
-        {row(t.levers.order, m.walked - m.best, m.walked - m.best < NOTHING ? t.levers.orderDone : t.levers.orderTakes)}
+        {row(t.levers.sort, sorted, sorted === null ? (m.walked - m.best < NOTHING ? t.levers.orderDone : t.levers.sortNone) : t.levers.sortTakes)}
+        {row(t.levers.order, m.walked - m.best < NOTHING ? null : m.walked - m.best, m.walked - m.best < NOTHING ? t.levers.orderDone : t.levers.orderTakes)}
 
         {row(
           t.levers.carts,
-          m.walked - m.batched,
+          batching.available ? m.walked - m.batched : null,
           batching.available ? (
             <>
               <Rich
                 text={t.levers.cartsTakes}
                 parts={{
                   orders: (
-                    <Editable label={t.levers.ordersField} value={t.levers.orders(params.cartOrders)}>
+                    <Editable label={t.levers.ordersField} value={t.levers.orders(params.cartOrders)} say={f.int(params.cartOrders)}>
                       <Field label={t.levers.ordersField}>
                         <NumberField className={field} label={t.levers.ordersField} value={params.cartOrders} min={1} max={24} step={1} onChange={(v) => setParams({ cartOrders: Math.round(v) })} />
                       </Field>
                     </Editable>
                   ),
                   window: (
-                    <Editable label={t.levers.windowField} value={t.levers.minutes(params.batchWindowMin)}>
+                    <Editable label={t.levers.windowField} value={t.levers.minutes(params.batchWindowMin)} say={`${f.int(params.batchWindowMin)} ${t.levers.minutesUnit}`}>
                       <Field label={t.levers.windowField}>
                         <NumberField className={field} label={t.levers.windowField} unit={t.levers.minutesUnit} value={params.batchWindowMin} min={5} max={480} step={5} onChange={(v) => setParams({ batchWindowMin: Math.round(v) })} />
                       </Field>
@@ -82,7 +93,7 @@ export function Levers({ counted }: { counted: Counted }) {
               {batching.alreadyBatched && ` ${t.levers.cartsAlready}`}
             </>
           ) : (
-            t.levers.cartsNone
+            t.levers[batching.reason === "no-clock" ? "cartsClock" : "cartsNone"]
           ),
           { stale: true },
         )}
@@ -95,7 +106,7 @@ export function Levers({ counted }: { counted: Counted }) {
               text={t.levers.slotsTakes}
               parts={{
                 swaps: (
-                  <Editable label={t.levers.swapsField} value={t.levers.swaps(recounting ? params.maxSwaps : slotting.swaps.length)}>
+                  <Editable label={t.levers.swapsField} value={t.levers.swaps(recounting ? params.maxSwaps : slotting.swaps.length)} say={f.int(params.maxSwaps)}>
                     <Field label={t.levers.swapsField}>
                       <NumberField className={field} label={t.levers.swapsField} value={params.maxSwaps} min={5} max={200} step={5} onChange={(v) => setParams({ maxSwaps: Math.round(v) })} />
                     </Field>
@@ -107,17 +118,17 @@ export function Levers({ counted }: { counted: Counted }) {
               {open ? t.levers.hideSwaps : t.levers.showSwaps}
             </Button>
           </>,
-          { stale: true },
+          { stale: true, last: true },
         )}
 
         {open && (
-          <div id="swaps" className="animate-settle border-b border-rule pb-6 pt-4">
-            <p className="text-sm text-quiet">{slotting.swaps.length ? t.levers.swapNote : t.levers.none}</p>
+          <div id="swaps" className="animate-settle border-t border-rule pb-6 pt-4">
+            <p className="max-w-[90ch] text-pretty text-sm text-quiet">{slotting.swaps.length ? [t.levers.swapNote, t.counted.sameLog, ...(slotting.exact === false ? [t.levers.estimates] : [])].join(f.gap) : t.levers.none}</p>
             {slotting.swaps.length > 0 && <Swaps counted={counted} />}
           </div>
         )}
 
-        {row(t.levers.all, m.walked - m.combined, t.levers.allTakes, { stale: true, total: true })}
+        {row(t.levers.all, m.walked - m.combined, [fill(t.levers.allTakes, { share: f.percent((m.walked - m.combined) / m.walked) }), ...(m.combinedUses === "carts" && slotting.swaps.length ? [t.levers.allCarts] : [])].join(f.gap), { stale: true, total: true })}
       </div>
     </Section>
   );
@@ -131,22 +142,26 @@ function Swaps({ counted }: { counted: Counted }) {
   const [at, setAt] = useState(0);
   const now = swaps[Math.min(at, swaps.length - 1)];
   const marks = useMemo(() => [now.a, now.b].map((code) => ({ stop: stops[code], label: code })), [now, stops]);
-  const plan = useMemo(() => ({ layout, stops, aisleNames: counted.aisleNames }), [layout, stops, counted.aisleNames]);
+  const labels = useFloorLabels(layout.crossAisles.length);
+  const { shift } = counted;
   return (
     <div className="mt-4 grid items-start gap-x-10 gap-y-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
-      <Plan floor={plan} marks={marks} className="w-full lg:order-last" />
+      <div className="lg:order-last">
+        {/* Before the first pick: the racks as busy as the whole log made them, and no walking over them. */}
+        <Floor shift={shift} time={shift.span[0] - 1} tint aisleNames={counted.aisleNames} labels={labels} marks={marks} marksLinked className="w-full" />
+        <p className="mt-2 text-sm text-quiet">{t.floor.legendTint}</p>
+      </div>
       <ol className="max-h-[460px] overflow-y-auto overscroll-contain" aria-label={t.levers.slots}>
         {swaps.map((s, i) => (
           <li key={`${s.a} ${s.b}`} className="border-b border-rule last:border-b-0">
             <button
               type="button"
               aria-pressed={s === now}
-              className="grid w-full grid-cols-[2rem_minmax(0,1fr)_auto] items-baseline gap-x-2 px-2 py-2.5 text-left text-sm -outline-offset-2 transition-colors duration-150 hover:bg-ink/6 aria-pressed:bg-ink/8"
+              className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 px-2 py-2.5 text-left text-sm -outline-offset-2 transition-colors duration-150 hover:bg-ink/6 aria-pressed:bg-ink/8"
               onClick={() => setAt(i)}
               onFocus={() => setAt(i)}
               onPointerEnter={(e) => e.pointerType === "mouse" && setAt(i)}
             >
-              <span className="text-quiet">{f.int(i + 1)}</span>
               <span>
                 <Rich text={t.levers.swap} parts={{ a: <b className="whitespace-nowrap font-semibold">{s.a}</b>, b: <b className="whitespace-nowrap font-semibold">{s.b}</b> }} />
                 <span className="block text-xs text-quiet">{t.levers.visits(s.aVisits, s.bVisits)}</span>

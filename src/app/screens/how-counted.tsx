@@ -1,8 +1,8 @@
-import type { ReactNode } from "react";
 import type { Counted } from "../data";
-import { fill, useT } from "../i18n";
+import { fill, Rich, useT } from "../i18n";
 import { useStore } from "../store";
 import { Button } from "../ui/button";
+import { DoubtLines } from "./doubts";
 import { Section } from "./parts";
 import { Skipped } from "./skipped";
 
@@ -17,32 +17,39 @@ export function HowCounted({ counted }: { counted: Counted }) {
   const recheck = useStore((s) => s.recheck);
   const proven = useProven(counted);
   const c = counted.result.counts;
-  const item = (term: string, text: ReactNode) => (
-    <div>
-      <dt className="font-semibold">{term}</dt>
-      <dd className="text-quiet">{text}</dd>
-    </div>
-  );
+  const term = (name: string) => ({ term: <span className="font-medium text-ink">{name}</span> });
   return (
-    <Section title={t.counted.title} note={t.counted.log(c.tours, c.picks, c.pickers, c.locations)}>
-      <div className="mt-6 grid gap-x-16 gap-y-10 text-sm lg:grid-cols-2">
-        <dl className="grid max-w-[64ch] content-start gap-4">
-          {item(t.counted.walkedTerm, t.counted.walked)}
-          {item(t.counted.bestTerm, t.counted.best + f.gap + proven)}
-          {item(t.counted.wastedTerm, t.counted.wasted)}
-        </dl>
+    <Section title={t.counted.title}>
+      <div className="mt-4 grid gap-x-16 gap-y-8 text-sm text-quiet lg:grid-cols-2">
+        <div className="grid max-w-[64ch] content-start gap-3">
+          <p>
+            <Rich text={t.counted.walked} parts={term(t.counted.walkedTerm)} />
+            {counted.settings.mapping.tour === null && counted.settings.mapping.order !== null && `${f.gap}${t.counted.byOrder}`}
+          </p>
+          <p>
+            <Rich text={t.counted.best} parts={term(t.counted.bestTerm)} />
+            {f.gap}
+            {proven}
+          </p>
+          <p>
+            <Rich text={t.counted.wasted} parts={term(t.counted.wastedTerm)} />
+          </p>
+          <p>{t.counted.sameLog}</p>
+        </div>
         <div className="grid max-w-[64ch] content-start gap-6">
           <div>
-            <h3 className="font-semibold">{t.counted.limits}</h3>
-            <ul className="mt-1 grid gap-1.5 text-quiet">
+            <h3 className="font-medium text-ink">{t.counted.limits}</h3>
+            <ul className="mt-1 grid gap-1.5">
               {t.counted.limitList.map((l) => (
                 <li key={l}>{l}</li>
               ))}
             </ul>
           </div>
-          <div>
-            <h3 className="font-semibold">{t.check.skipped}</h3>
-            <div className="mt-1 text-quiet">
+          <div id="skipped" className="scroll-mt-6">
+            <h3 className="font-medium text-ink">{t.check.skipped}</h3>
+            <p className="mt-1">{t.counted.log(c.tours, c.picks, c.pickers, c.locations)}</p>
+            <div className="mt-1">
+              <DoubtLines doubts={counted.doubts} className="mt-1" />
               <Skipped issues={counted.issues} unknown={counted.unknown} />
             </div>
             <Button variant="text" className="mt-3 font-normal" onClick={() => void recheck()}>

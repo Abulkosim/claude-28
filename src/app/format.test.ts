@@ -59,7 +59,19 @@ describe("money and shares", () => {
     expect(en.money(18, "EUR")).toBe("€18");
     expect(en.money(18.5, "EUR")).toBe("€18.50");
     expect(en.sum(87.94, "EUR")).toBe("€88");
+    expect(en.sum(0.084, "EUR")).toBe("€0.08");
     expect(flat(ru.money(63_750, "EUR"))).toBe("63 750 €");
+  });
+  it("rounds a yearly sum to two figures", () => {
+    expect(en.about(28_356, "EUR")).toBe("€28,000");
+    expect(en.about(975, "EUR")).toBe("€980");
+    expect(flat(uz.about(39_400_000, "UZS"))).toBe("39 000 000 soʻm");
+    expect(en.about(0, "EUR")).toBe("€0");
+  });
+  it("never rounds up what could be saved", () => {
+    expect(flat(en.upTo(143_970))).toBe("143 km");
+    expect(flat(en.upTo(8190))).toBe("8.1 km");
+    expect(flat(en.upTo(640.9))).toBe("640 m");
   });
   it("gives a decimal to small shares only", () => {
     expect(en.percent(0.018)).toBe("1.8%");

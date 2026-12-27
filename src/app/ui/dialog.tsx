@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { Dialog as D } from "radix-ui";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Button } from "./button";
 import { cn } from "./cn";
 
@@ -15,6 +15,11 @@ interface Props {
 }
 
 export function Dialog({ open, onOpenChange, title, description, closeLabel, children, className }: Props) {
+  // A dialog can be opened by a key, a menu or a button, so it remembers where the person was.
+  const from = useRef<Element | null>(null);
+  const was = useRef(false);
+  if (open && !was.current) from.current = document.activeElement;
+  was.current = open;
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
@@ -25,6 +30,12 @@ export function Dialog({ open, onOpenChange, title, description, closeLabel, chi
             e.preventDefault();
             const box = e.currentTarget as HTMLElement;
             (box.querySelector<HTMLElement>("[data-start]") ?? box).focus();
+          }}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            const back = from.current as HTMLElement | null;
+            // When the dialog led to another screen, that screen has taken the focus.
+            if (back?.isConnected && (document.activeElement === document.body || document.activeElement === null)) back.focus();
           }}
           {...(description ? {} : { "aria-describedby": undefined })}
           className={cn(

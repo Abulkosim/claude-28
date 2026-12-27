@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { hasDates, type Counted } from "../data";
 import { useT } from "../i18n";
 import { useKeys } from "../keys";
+import { showFloor } from "../scroll";
 import { useStore } from "../store";
 import { Button } from "../ui/button";
 import { cn } from "../ui/cn";
@@ -14,7 +15,7 @@ const MORE = 25;
 
 export function Trips({ counted }: { counted: Counted }) {
   const { t, f } = useT();
-  const { input, result } = counted;
+  const { input, result, noClock } = counted;
   const chosen = useStore((s) => s.trip);
   const setTrip = useStore((s) => s.setTrip);
   const [sort, setSort] = useState<{ by: Column; down: boolean }>({ by: "wasted", down: true });
@@ -56,8 +57,8 @@ export function Trips({ counted }: { counted: Counted }) {
     });
   };
   const pick = (i: number) => {
-    setTrip(i);
-    document.getElementById("floor")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    // First there, then the drawing: a trip that draws itself above the screen is missed.
+    showFloor(() => setTrip(i));
   };
   useKeys({
     j: () => go(at + 1),
@@ -68,7 +69,7 @@ export function Trips({ counted }: { counted: Counted }) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       go(pos + (e.key === "ArrowDown" ? 1 : -1));
-    } else if (e.key === "Enter" || e.key === " ") {
+    } else if (e.key === "Enter") {
       e.preventDefault();
       pick(rows[pos].i);
     }
@@ -83,17 +84,17 @@ export function Trips({ counted }: { counted: Counted }) {
   const wide = "max-sm:hidden";
 
   return (
-    <Section title={t.trips.title} note={t.trips.hint}>
+    <Section title={t.trips.title}>
       <Table className="mt-4">
         <thead>
           <Tr>
             {head("trip", t.trips.trip, false)}
             {head("picker", t.trips.picker, false, wide)}
-            {head("time", t.trips.time, true, wide)}
+            {!noClock && head("time", t.trips.time, true, wide)}
             {head("stops", t.trips.stops, true, "max-md:hidden")}
-            {head("walked", t.trips.walked, true)}
-            {head("best", t.trips.best, true, wide)}
-            {head("wasted", t.trips.wasted, true)}
+            {head("walked", f.inUnit(t.trips.walked, f.units.m), true)}
+            {head("best", f.inUnit(t.trips.best, f.units.m), true, wide)}
+            {head("wasted", f.inUnit(t.trips.wasted, f.units.m), true)}
           </Tr>
         </thead>
         <tbody ref={body}>
@@ -112,24 +113,26 @@ export function Trips({ counted }: { counted: Counted }) {
                 <Td className="font-medium max-sm:py-2.5 sm:whitespace-nowrap">
                   <span className="break-all">{tour.id}</span>
                   <span className="block text-xs font-normal text-quiet sm:hidden">
-                    {tour.picker || t.pickers.unknown}, {time}
+                    {f.list([tour.picker || t.pickers.unknown, ...(noClock ? [] : [time])])}
                   </span>
                 </Td>
                 <Td className={wide}>
                   <span className="line-clamp-1 break-all">{tour.picker || t.pickers.unknown}</span>
                 </Td>
-                <Td num className={cn("text-quiet", wide)}>
-                  {time}
-                </Td>
+                {!noClock && (
+                  <Td num className={cn("text-quiet", wide)}>
+                    {time}
+                  </Td>
+                )}
                 <Td num className="text-quiet max-md:hidden">
                   {f.int(tour.picks.length)}
                 </Td>
-                <Td num>{f.metres(r.walked, "m").text}</Td>
+                <Td num>{f.metres(r.walked, "m").value}</Td>
                 <Td num className={wide}>
-                  {f.metres(r.best, "m").text}
+                  {f.metres(r.best, "m").value}
                 </Td>
                 <Td num className="font-semibold">
-                  {f.metres(wasted, "m").text}
+                  {f.metres(wasted, "m").value}
                 </Td>
               </Tr>
             );

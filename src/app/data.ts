@@ -9,6 +9,8 @@
 import type { AuditParams, ColumnMapping, LocationPattern } from "../engine/types";
 import { buildShift, type Shift } from "../floor";
 import { ReadFailure, Stopped, type Counted, type OnWork, type Opened, type Preview, type ReadCode, type Settings, type Source, type Tally } from "./seam";
+// Inline, so it starts from a blob. In a sandboxed frame the page has no origin of its own and may not load a worker from a file.
+import Reader from "./worker?worker&inline";
 import type { Reply } from "./worker";
 
 export { Floor, renderStill, useReplay, type FloorLabels, type Mark, type Shift } from "../floor";
@@ -35,7 +37,7 @@ async function onPage(): Promise<Engine> {
 
 function inWorker(): Promise<Engine> {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+    const worker = new Reader();
     const waiting = new Map<number, { resolve(v: unknown): void; reject(e: Error): void; onWork: OnWork }>();
     let last = 0;
     const end = (e: Error) => {
@@ -78,6 +80,8 @@ function inWorker(): Promise<Engine> {
 
 let engine: Promise<Engine> | null = null;
 let blocked = false;
+/** Calls under way, and how many of them are counts. */
+let running = 0;
 let counting = 0;
 
 function start(): Promise<Engine> {
@@ -88,30 +92,36 @@ function start(): Promise<Engine> {
   });
 }
 
-/** A count can take 20 seconds. Whatever is asked for next is more wanted, so the count gives way. */
+/** Drops the worker with everything it is doing. The next call starts a new one, which reads the file again. */
 function stop() {
-  if (!counting) return;
+  if (!running) return;
   const old = engine;
   engine = null;
-  counting = 0;
+  counting = running = 0;
   void old?.then((e) => e.stop());
 }
 
 async function ask<T>(name: Name, args: unknown[], onWork: OnWork = () => {}): Promise<T> {
-  stop();
+  // A count can take 20 seconds. Whatever is asked for next is more wanted, so the count gives way.
+  if (counting) stop();
   const mine = (engine ??= start());
+  running++;
   if (name === "count") counting++;
   try {
     return (await (await mine).call(name, args, onWork)) as T;
   } finally {
-    if (name === "count" && mine === engine) counting = 0;
+    if (mine === engine) {
+      running--;
+      if (name === "count") counting = 0;
+    }
   }
 }
 
 const SAMPLE = "sample";
 const files = new Map<string, File>();
+const sheets = new Map<string, string>();
 let opens = 0;
-const sourceOf = (id: string): Source => ({ id, file: files.get(id) ?? null });
+const sourceOf = (id: string): Source => ({ id, file: files.get(id) ?? null, sheet: sheets.get(id) });
 
 export const data = {
   openSample: (): Promise<Opened> => ask("open", [sourceOf(SAMPLE)]),
@@ -120,6 +130,14 @@ export const data = {
   readFile(file: File, onWork: OnWork): Promise<Opened> {
     const id = `file ${++opens}`;
     files.set(id, file);
+    return ask("open", [sourceOf(id)], onWork);
+  },
+
+  /** The same workbook, one sheet of it. */
+  openSheet(from: Opened, sheet: string, onWork: OnWork): Promise<Opened> {
+    const id = `file ${++opens}`;
+    files.set(id, files.get(from.id)!);
+    sheets.set(id, sheet);
     return ask("open", [sourceOf(id)], onWork);
   },
 
@@ -134,6 +152,6 @@ export const data = {
     return { ...tally, opened, shift: shift ?? buildShift(tally.input, tally.result) };
   },
 
-  /** Calls off a running count. It rejects with Stopped. */
+  /** Calls off whatever is running. It rejects with Stopped. */
   stop,
 };

@@ -6,10 +6,7 @@ import { linkAddressBar, useStore } from "./app/store";
 
 const wanted = location.hash;
 linkAddressBar();
-void useStore
-  .getState()
-  .start()
-  .then(() => wanted === "#report" && useStore.getState().show("report"));
+void useStore.getState().start(wanted);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

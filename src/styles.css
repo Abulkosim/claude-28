@@ -135,6 +135,14 @@
   button:disabled {
     cursor: not-allowed;
   }
+  /* The bar at the foot of "Check the reading" never covers what has the focus. */
+  html:has(#go) {
+    scroll-padding-bottom: 120px;
+  }
+  /* A screen's heading takes the focus when the screen changes. It is a place to start, not a control. */
+  h1:focus {
+    outline: none;
+  }
   :focus-visible {
     outline: 2px solid var(--ink);
     outline-offset: 2px;
@@ -163,13 +171,22 @@
   font-family: var(--font-condensed);
   font-stretch: var(--condensed);
   font-weight: 660;
-  font-size: clamp(44px, 5.4vw, 68px);
+  font-size: clamp(40px, 5.4vw, 68px);
   line-height: 1.02;
   letter-spacing: -0.012em;
 }
 /* Chinese breaks at the spaces we wrote around the numbers, not inside a word. */
 :lang(zh) .verdict {
   word-break: keep-all;
+}
+/* The unit after a big number: two thirds of its size, always. */
+@utility unit {
+  margin-left: 0.16em;
+  font-size: 0.66em;
+  font-weight: 500;
+}
+:lang(zh) .unit {
+  font-weight: 600;
 }
 @utility page-x {
   padding-inline: clamp(16px, 5vw, 72px);

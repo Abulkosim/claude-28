@@ -1,6 +1,8 @@
 /** What passes between the screens and the engine. Types, and the two errors. */
-import type { AuditInput, AuditResult, ColumnGuess, ColumnMapping, FloorBuild, FloorParams, Issue, LocationPattern, Progress } from "../engine/types";
+import type { AuditInput, AuditResult, ColumnGuess, ColumnMapping, Doubt, FloorBuild, FloorParams, Issue, LocationPattern, Progress, SheetInfo } from "../engine/types";
 import type { Shift } from "../floor";
+
+export type { Doubt };
 
 /** Everything a person can change on "Check the reading". */
 export interface Settings {
@@ -22,6 +24,8 @@ export interface Opened {
   /** Up to three different values from each column. */
   samples: string[][];
   confidence: ColumnGuess["confidence"];
+  /** For a workbook, all of its sheets. */
+  sheets: SheetInfo[];
   settings: Settings;
 }
 
@@ -45,6 +49,10 @@ export interface Preview {
   span: [number, number] | null;
   /** How the dates were read. */
   dates: Dates;
+  /** What the person should know before they trust the numbers. */
+  doubts: Doubt[];
+  /** The times are only the order of the rows. */
+  noClock: boolean;
 }
 
 export interface Counted {
@@ -56,6 +64,11 @@ export interface Counted {
   aisleNames: string[];
   issues: Issue[];
   unknown: FloorBuild["unknown"];
+  /** Rows of the file that are not in the numbers. */
+  lost: number;
+  /** What still holds after the count, those the person counted with first. */
+  doubts: Doubt[];
+  noClock: boolean;
 }
 
 export type Work = { stage: "reading"; done: number; total: number } | Progress;
@@ -85,6 +98,8 @@ export interface Source {
   id: string;
   /** null: the made-up warehouse. */
   file: File | null;
+  /** One sheet of a workbook, when the person chose it. */
+  sheet?: string;
 }
 
 /** A count before the drawing is made from it. Plain data, so it can cross from a worker. */

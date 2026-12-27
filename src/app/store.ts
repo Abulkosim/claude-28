@@ -1,35 +1,23 @@
 import { create } from "zustand";
 import { DEFAULT_PARAMS, type AuditParams } from "../engine/types";
 import { data, hasLocation, locationColumns, ReadFailure, type Counted, type Opened, type Preview, type ReadCode, type Settings, type Work } from "./data";
-import { recall, remember } from "./remember";
+import type { Assumptions } from "./money";
+import { hadFile, recall, remember, setHadFile } from "./remember";
 
 export type Screen = "work" | "verdict" | "check" | "error" | "report";
 export type View = "walked" | "best";
 
-/** The person's own numbers. They turn metres into hours and money. */
-export interface Assumptions {
-  /** Walking speed, m/s. */
-  speed: number;
-  /** Cost of an hour. */
-  rate: number;
-  currency: string;
-  /** Working days a year. */
-  days: number;
-}
-
-const DEFAULT_ASSUMPTIONS: Assumptions = { speed: 1.2, rate: 18, currency: "EUR", days: 250 };
-
 export const CURRENCIES = ["EUR", "USD", "GBP", "UZS", "RUB", "KZT", "CNY", "PLN", "TRY", "AED"];
 
-function savedAssumptions(): Assumptions {
+/** Only what the person set. The rest comes from `assumed`. */
+function savedAssumptions(): Partial<Assumptions> {
   const s = recall<Partial<Assumptions>>("assumptions", {}) ?? {};
-  const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : d);
-  return {
-    speed: num(s.speed, DEFAULT_ASSUMPTIONS.speed),
-    rate: num(s.rate, DEFAULT_ASSUMPTIONS.rate),
-    currency: CURRENCIES.includes(s.currency ?? "") ? s.currency! : DEFAULT_ASSUMPTIONS.currency,
-    days: num(s.days, DEFAULT_ASSUMPTIONS.days),
-  };
+  const own: Partial<Assumptions> = {};
+  for (const k of ["speed", "days", "rate"] as const) if (typeof s[k] === "number" && Number.isFinite(s[k]) && s[k] > 0) own[k] = s[k];
+  // A rate means nothing without its currency.
+  if (own.rate !== undefined && CURRENCIES.includes(s.currency ?? "")) own.currency = s.currency;
+  else delete own.rate;
+  return own;
 }
 
 interface State {
@@ -49,18 +37,27 @@ interface State {
   /** Index of the trip shown on the floor. */
   trip: number | null;
   dialog: "open" | "keys" | null;
-  assumptions: Assumptions;
+  /** What the person set of their own numbers. */
+  own: Partial<Assumptions>;
+  /** One quiet line about something that just happened. It goes with the next screen. */
+  notice: { kind: "onlyFirst"; file: string } | { kind: "gone" } | null;
 
-  start(): Promise<void>;
-  openFile(file: File): Promise<void>;
+  start(wanted?: string): Promise<void>;
+  /** Files are read one at a time. With several, the first is opened. */
+  openFile(file: File, more?: boolean): Promise<void>;
+  /** Another sheet of the workbook on the check screen. */
+  openSheet(sheet: string): Promise<void>;
   openSample(): Promise<void>;
   /** Back to "Check the reading" for the log on screen. */
   recheck(): Promise<void>;
   change(patch: Partial<Settings>): void;
   recut(split: Settings["pattern"]["split"]): Promise<void>;
-  count(): Promise<void>;
-  /** Calls off the reading or counting on screen. */
+  /** With `anyway`, the stop-level doubts are taken along instead of holding the count. */
+  count(anyway?: boolean): Promise<void>;
+  /** Calls off the reading or counting on screen, and always lands on a screen that works. */
   cancel(): void;
+  /** The verdict, from anywhere. */
+  home(): void;
   setParams(patch: Partial<AuditParams>): void;
   assume(patch: Partial<Assumptions>): void;
   setView(view: View): void;
@@ -96,10 +93,17 @@ export const useStore = create<State>((set, get) => {
     looking = false;
   };
 
+  /** A recount that never finishes must not leave its limits beside the old result. */
+  const endRecount = () => {
+    clearTimeout(timer);
+    const { recounting, counted } = get();
+    if (recounting) set({ recounting: false, ...(counted && { params: counted.input.params }) });
+  };
+
   const run = async (opened: Opened, settings: Settings) => {
     const mine = ++job;
-    clearTimeout(timer);
-    set({ screen: "work", work: { file: opened.fileName, at: null } });
+    endRecount();
+    set({ screen: "work", work: { file: opened.sample ? null : opened.fileName, at: null } });
     try {
       const counted = await data.count(opened, settings, get().params, (at) => mine === job && set((s) => ({ work: { ...s.work, at } })));
       if (mine !== job) return;
@@ -111,6 +115,7 @@ export const useStore = create<State>((set, get) => {
   };
 
   const take = async (opened: Opened, mine: number) => {
+    if (mine !== job) return false;
     const preview = await data.preview(opened.id, opened.settings);
     if (mine === job) set({ opened, settings: opened.settings, preview });
     return mine === job;
@@ -129,15 +134,21 @@ export const useStore = create<State>((set, get) => {
     view: "walked",
     trip: null,
     dialog: null,
-    assumptions: savedAssumptions(),
+    own: savedAssumptions(),
+    notice: null,
 
-    async start() {
+    async start(wanted) {
+      const gone = hadFile();
       await get().openSample();
+      if (gone) set({ notice: { kind: "gone" } });
+      else if (wanted === "#report") get().show("report");
     },
 
     async openSample() {
       const mine = ++job;
-      set({ screen: "work", dialog: null, work: { file: null, at: null } });
+      endRecount();
+      setHadFile(false);
+      set({ notice: null, screen: "work", dialog: null, work: { file: null, at: null } });
       try {
         const opened = await data.openSample();
         if (await take(opened, mine)) await run(opened, opened.settings);
@@ -146,22 +157,41 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
-    async openFile(file) {
+    async openFile(file, more = false) {
       const mine = ++job;
-      set({ screen: "work", dialog: null, preview: null, work: { file: file.name, at: null } });
+      endRecount();
+      set({ screen: "work", dialog: null, preview: null, notice: more ? { kind: "onlyFirst", file: file.name } : null, work: { file: file.name, at: null } });
       scrollTo(0, 0);
       try {
         const opened = await data.readFile(file, (at) => mine === job && set((s) => ({ work: { ...s.work, at } })));
-        if (await take(opened, mine)) set({ screen: "check" });
+        if (!(await take(opened, mine))) return;
+        setHadFile(true);
+        set({ screen: "check" });
       } catch (e) {
         if (mine === job) set({ screen: "error", error: { code: e instanceof ReadFailure ? e.code : "unknown", file: file.name } });
+      }
+    },
+
+    async openSheet(sheet) {
+      const { opened } = get();
+      if (!opened) return;
+      const mine = ++job;
+      endRecount();
+      set({ screen: "work", work: { file: opened.fileName, at: null } });
+      try {
+        const next = await data.openSheet(opened, sheet, (at) => mine === job && set((s) => ({ work: { ...s.work, at } })));
+        if (await take(next, mine)) set({ screen: "check" });
+      } catch (e) {
+        if (mine === job) set({ screen: "error", error: { code: e instanceof ReadFailure ? e.code : "unknown", file: `${opened.fileName}, ${sheet}` } });
       }
     },
 
     async recheck() {
       const { counted } = get();
       if (!counted) return;
-      set({ opened: counted.opened, settings: counted.settings, screen: "check", dialog: null });
+      job++;
+      endRecount();
+      set({ notice: null, opened: counted.opened, settings: counted.settings, screen: "check", dialog: null });
       scrollTo(0, 0);
       await look();
     },
@@ -194,16 +224,29 @@ export const useStore = create<State>((set, get) => {
       if (get().settings === pending) get().change({ pattern });
     },
 
-    async count() {
-      const { opened, settings } = get();
-      if (opened && settings) await run(opened, settings);
+    async count(anyway = false) {
+      const { opened, settings, preview } = get();
+      if (!opened || !settings || (!anyway && preview?.doubts.some((d) => d.level === "stop"))) return;
+      set({ notice: null });
+      await run(opened, settings);
     },
 
     cancel() {
       job++;
       data.stop();
       const { opened, preview, counted } = get();
-      set({ screen: opened && preview && !opened.sample ? "check" : counted ? "verdict" : "work" });
+      if (opened && preview && !opened.sample) set({ screen: "check" });
+      else if (counted) set({ screen: "verdict" });
+      else void get().openSample();
+    },
+
+    home() {
+      if (get().screen === "work") {
+        job++;
+        data.stop();
+      }
+      if (get().counted) set({ screen: "verdict", dialog: null });
+      else void get().openSample();
     },
 
     setParams(patch) {
@@ -225,9 +268,9 @@ export const useStore = create<State>((set, get) => {
     },
 
     assume(patch) {
-      const assumptions = { ...get().assumptions, ...patch };
-      remember("assumptions", assumptions);
-      set({ assumptions });
+      const own = { ...get().own, ...patch };
+      remember("assumptions", own);
+      set({ own });
     },
 
     setView: (view) => set({ view }),
@@ -236,7 +279,7 @@ export const useStore = create<State>((set, get) => {
     show(screen) {
       const s = get();
       if (screen === "check" ? !s.opened : !s.counted) return;
-      set({ screen, dialog: null });
+      set({ screen, dialog: null, notice: null });
     },
   };
 });

@@ -11,6 +11,9 @@ export function Pickers({ counted }: { counted: Counted }) {
   const { t, f } = useT();
   const [all, setAll] = useState(false);
   const rows = useMemo(() => [...counted.result.pickers].sort((a, b) => b.walked - b.best - (a.walked - a.best)), [counted]);
+  const shareOf = (p: (typeof rows)[number]) => (p.walked > 0 ? (p.walked - p.best) / p.walked : 0);
+  // One precision for the column: tenths when every share is small.
+  const decimals = rows.every((p) => shareOf(p) < 0.0995) ? 1 : 0;
   const shown = all ? rows : rows.slice(0, FIRST);
   return (
     <Section title={t.pickers.title} note={t.pickers.note}>
@@ -20,8 +23,8 @@ export function Pickers({ counted }: { counted: Counted }) {
             <Th>{t.trips.picker}</Th>
             <Th num className="max-sm:hidden">{t.pickers.trips}</Th>
             <Th num className="max-md:hidden">{t.pickers.picks}</Th>
-            <Th num className="max-sm:hidden">{t.trips.walked}</Th>
-            <Th num>{t.trips.wasted}</Th>
+            <Th num className="max-sm:hidden">{f.inUnit(t.trips.walked, f.units.km)}</Th>
+            <Th num>{f.inUnit(t.trips.wasted, f.units.km)}</Th>
             <Th num>{t.pickers.share}</Th>
           </Tr>
         </thead>
@@ -33,9 +36,9 @@ export function Pickers({ counted }: { counted: Counted }) {
               </Td>
               <Td num className="text-quiet max-sm:hidden">{f.int(p.tours)}</Td>
               <Td num className="text-quiet max-md:hidden">{f.int(p.picks)}</Td>
-              <Td num className="max-sm:hidden">{f.metres(p.walked, "km").text}</Td>
-              <Td num className="font-semibold">{f.metres(p.walked - p.best, "km").text}</Td>
-              <Td num>{f.percent(p.walked > 0 ? (p.walked - p.best) / p.walked : 0)}</Td>
+              <Td num className="max-sm:hidden">{f.metres(p.walked, "km").value}</Td>
+              <Td num className="font-semibold">{f.metres(p.walked - p.best, "km").value}</Td>
+              <Td num>{f.share(shareOf(p), decimals)}</Td>
             </Tr>
           ))}
         </tbody>

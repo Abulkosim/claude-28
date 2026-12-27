@@ -7,19 +7,22 @@ interface Props<V extends string> {
   options: { value: V; label: string }[];
   label: string;
   className?: string;
-  /** One under the other on a phone, for labels too long to share a line. */
-  stack?: boolean;
+  /** The one that decides what the floor shows. */
+  large?: boolean;
 }
 
-/** One of a few. Always has a value: pressing the chosen one again does nothing. */
-export function Segmented<V extends string>({ value, onChange, options, label, className, stack }: Props<V>) {
+/** One of a few, as words: the chosen one in ink over a band. Always has a value, so pressing it again does nothing. */
+export function Segmented<V extends string>({ value, onChange, options, label, className, large }: Props<V>) {
   return (
-    <G.Root type="single" value={value} aria-label={label} onValueChange={(v) => v && onChange(v as V)} className={cn("inline-flex h-10 items-stretch rounded-control bg-ink/8 p-[3px]", stack && "max-sm:h-auto max-sm:flex-col", className)}>
+    <G.Root type="single" value={value} aria-label={label} onValueChange={(v) => v && onChange(v as V)} className={cn("flex flex-wrap", large ? "gap-x-5 sm:gap-x-7" : "gap-x-5", className)}>
       {options.map((o) => (
         <G.Item
           key={o.value}
           value={o.value}
-          className={cn("min-w-10 whitespace-nowrap rounded-inner px-3 text-sm font-medium text-quiet transition-colors duration-150 hover:text-ink data-[state=on]:bg-lift data-[state=on]:text-ink night:data-[state=on]:bg-ink/16", stack && "max-sm:min-h-10 max-sm:text-left")}
+          className={cn(
+            "relative whitespace-nowrap text-quiet transition-colors duration-150 after:absolute after:inset-x-0 after:h-[3px] after:transition-colors after:duration-150 hover:text-ink data-[state=on]:text-ink data-[state=on]:after:bg-ink",
+            large ? "h-11 text-lg font-medium after:bottom-0" : "h-9 text-sm font-medium after:bottom-0.5 pointer-coarse:h-11",
+          )}
         >
           {o.label}
         </G.Item>

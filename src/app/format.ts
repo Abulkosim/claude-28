@@ -42,10 +42,21 @@ export interface Format {
   /** "14 h 10 min", "25 min", "40 s" */
   duration(seconds: number): string;
   money(v: number, currency: string): string;
-  /** A sum worked out from assumptions. Never cents: it is not that exact. */
+  /** A sum worked out from assumptions. No cents from one upwards: it is not that exact. */
   sum(v: number, currency: string): string;
+  /** A yearly sum to two significant figures: it goes with "about". */
+  about(v: number, currency: string): string;
+  /** "143 km" for "up to": whole kilometres from ten up, never rounded up. */
+  upTo(m: number): string;
   /** Share 0..1. One decimal below 10%. 99.7% is never rounded up to "all". */
   percent(share: number): string;
+  /** The same with a fixed number of decimals, for a column. */
+  share(share: number, decimals: 0 | 1): string;
+  /** "Walked, km" at the head of a column. */
+  inUnit(label: string, unit: string): string;
+  /** A name and what it is, and things in a row, the way the language writes them. */
+  pair(name: string, value: string): string;
+  list(items: string[]): string;
   /** Tue 14 Oct */
   date(t: number): string;
   /** 14 October 2025 */
@@ -56,6 +67,8 @@ export interface Format {
   dateTime(t: number): string;
   /** Between two sentences. Chinese has none. */
   gap: string;
+  /** The full stop after something that was put together from parts. */
+  stop: string;
   /** One day, or the first and the last. */
   span(t0: number, t1: number): string;
 }
@@ -127,15 +140,22 @@ export function formatter(lang: Lang): Format {
       }
       return uz && currency === "UZS" ? `${n.format(zero(v)).replace(/[^\d,\s-]/g, "").trim()}${NB}soʻm` : n.format(zero(v));
     },
-    sum: (v, currency) => f.money(Math.round(v), currency),
+    sum: (v, currency) => f.money(Math.abs(v) < 1 ? Math.round(v * 100) / 100 : Math.round(v), currency),
+    about: (v, currency) => f.sum(v > 0 ? Number(v.toPrecision(2)) : 0, currency),
+    upTo: (m) => (m >= 10_000 ? int.format(Math.floor(m / 1000)) + NB + units.km : f.metres(m >= 1000 ? Math.floor(m / 100) * 100 : Math.floor(m)).text),
     percent(share) {
       if (share > 0.99 && share < 1) return percent(pct1, Math.floor(share * 1000) / 1000);
       return percent(share > 0 && share < 0.0995 ? pct1 : pct0, share);
     },
+    share: (v, decimals) => percent(decimals ? pct1 : pct0, v),
+    inUnit: (label, unit) => (lang === "zh" ? `${label}（${unit}）` : `${label}, ${unit}`),
+    pair: (name, value) => (lang === "zh" ? `${name}：${value}` : `${name}: ${value}`),
+    list: (items) => items.join(lang === "zh" ? "，" : ", "),
     date,
     dateLong,
     dateTime: (t) => `${date(t)}${lang === "zh" ? " " : ", "}${clock.format(t)}`,
     gap: lang === "zh" ? "" : " ",
+    stop: lang === "zh" ? "。" : ".",
     time: (t) => clock.format(t),
     span: (t0, t1) => (sameDay(t0, t1) ? date(t0) : `${date(t0)} – ${date(t1)}`),
   };

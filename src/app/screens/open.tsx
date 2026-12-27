@@ -1,37 +1,53 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useT } from "../i18n";
 import { useStore } from "../store";
 import { Button } from "../ui/button";
 import { Dialog } from "../ui/dialog";
 
+/** Straight to the file picker of the system. */
+export const pickFile = () => document.getElementById("file")?.click();
+
+const take = (files: FileList | undefined | null) => {
+  if (files?.[0]) void useStore.getState().openFile(files[0], files.length > 1);
+};
+
 export function OpenDialog() {
   const { t } = useT();
   const open = useStore((s) => s.dialog === "open");
-  const { setDialog, openFile } = useStore.getState();
-  const input = useRef<HTMLInputElement>(null);
+  const sample = useStore((s) => s.counted?.opened.sample && s.screen === "verdict");
+  const { setDialog, openSample } = useStore.getState();
   return (
-    <Dialog open={open} onOpenChange={(o) => setDialog(o ? "open" : null)} title={t.open.title} description={t.open.needs} closeLabel={t.ui.close}>
-      <p className="mt-6 text-base font-medium">{t.open.privacy}</p>
-      <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2">
-        <Button data-start variant="primary" size="lg" onClick={() => input.current?.click()}>
-          {t.open.choose}
-        </Button>
-        <span className="text-sm text-quiet pointer-coarse:hidden">{t.open.drop}</span>
-      </div>
-      <p className="mt-4 text-xs text-quiet">{t.open.formats}</p>
+    <>
+      <Dialog open={open} onOpenChange={(o) => setDialog(o ? "open" : null)} title={t.open.title} description={t.verdict.what} closeLabel={t.ui.close}>
+        <p className="mt-3 max-w-[52ch] text-base text-quiet">{t.open.needs}</p>
+        <p className="mt-5 text-base font-medium">{t.open.privacy}</p>
+        <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2">
+          <Button data-start variant="primary" size="lg" onClick={pickFile}>
+            {t.open.choose}
+          </Button>
+          <span className="text-sm text-quiet pointer-coarse:hidden">{t.open.drop}</span>
+        </div>
+        <p className="mt-4 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-3 text-sm text-quiet">
+          {t.open.formats}
+          {!sample && (
+            <Button variant="text" className="font-normal" onClick={() => void openSample()}>
+              {t.open.sample}
+            </Button>
+          )}
+        </p>
+      </Dialog>
       {/* Every type is allowed on purpose: a PDF gets an answer that helps, not a greyed-out file. */}
       <input
-        ref={input}
+        id="file"
         type="file"
         hidden
         aria-label={t.open.choose}
         onChange={(e) => {
-          const file = e.target.files?.[0];
+          take(e.target.files);
           e.target.value = "";
-          if (file) void openFile(file);
         }}
       />
-    </Dialog>
+    </>
   );
 }
 
@@ -51,8 +67,7 @@ export function DropAnywhere() {
       if (!hasFile(e)) return;
       e.preventDefault();
       setOver(false);
-      const file = e.dataTransfer?.files[0];
-      if (file) void useStore.getState().openFile(file);
+      take(e.dataTransfer?.files);
     };
     addEventListener("dragenter", drag);
     addEventListener("dragover", drag);

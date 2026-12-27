@@ -3,9 +3,9 @@
  * the page itself where workers are blocked. Knows nothing of screens.
  */
 import { audit } from "../engine/audit";
-import { guessColumns, guessLocationPattern, locationValues, prepare, ReadError, readTable, splitLocation } from "../engine/ingest/index";
+import { guessColumns, guessLocationPattern, locationValues, prepare, resultDoubts, ReadError, readTable, splitLocation } from "../engine/ingest/index";
 import { SAMPLE } from "../engine/synth";
-import { DEFAULT_FLOOR, type AuditParams, type ColumnMapping, type LocationPattern, type Table, type TokenRole } from "../engine/types";
+import { DEFAULT_FLOOR, type AuditParams, type AuditResult, type ColumnMapping, type LocationPattern, type Progress, type Table, type TokenRole } from "../engine/types";
 import { ReadFailure, type Dates, type OnWork, type Opened, type Preview, type Settings, type Source, type Tally } from "./seam";
 
 /** The log on screen and the one being opened. Anything older is read again if it is asked for. */
@@ -13,21 +13,22 @@ const KEEP = 2;
 const tables = new Map<string, Table>();
 
 async function tableOf(source: Source): Promise<Table> {
-  const known = tables.get(source.id);
+  const key = JSON.stringify([source.id, source.sheet]);
+  const known = tables.get(key);
   if (known) {
-    tables.delete(source.id);
-    tables.set(source.id, known);
+    tables.delete(key);
+    tables.set(key, known);
     return known;
   }
   const bytes = source.file ? new Uint8Array(await source.file.arrayBuffer()) : new TextEncoder().encode(SAMPLE.csv());
   let table: Table;
   try {
-    table = readTable(bytes, source.file?.name ?? SAMPLE.fileName);
+    table = readTable(bytes, source.file?.name ?? SAMPLE.fileName, { sheet: source.sheet });
   } catch (e) {
     if (!(e instanceof ReadError)) throw e;
     throw new ReadFailure(e.code === "old-excel" && (e.detail === "password" || e.detail === "html") ? e.detail : e.code);
   }
-  tables.set(source.id, table);
+  tables.set(key, table);
   for (const old of [...tables.keys()].slice(0, -KEEP)) tables.delete(old);
   return table;
 }
@@ -44,6 +45,7 @@ export async function open(source: Source, onWork: OnWork): Promise<Opened> {
     headers: table.headers,
     samples: table.headers.map((_, c) => someValues(table, c)),
     confidence,
+    sheets: table.meta.sheets ?? [],
     settings: { mapping, pattern: guessLocationPattern(locationValues(table, mapping)), floor: source.file ? DEFAULT_FLOOR : SAMPLE.floor, monthFirst: false },
   };
 }
@@ -103,6 +105,8 @@ function datesOf(table: Table, { mapping, monthFirst: flipped }: Settings, forma
   const example = values.map((v) => DAY_OR_MONTH.exec(v)?.[0].trim()).find(Boolean) ?? "";
   if (flipped && example) return { order: ["month", "day", "year"], sep: DAY_OR_MONTH.exec(example)![3], unsure: true, example };
   if (format === "time only, no date") return { order: "none", sep: "", unsure: false, example };
+  if (format === "daymonthyear, no separators") return { order: ["day", "month", "year"], sep: "", unsure: false, example };
+  if (format === "yearmonthday, no separators") return { order: ["year", "month", "day"], sep: "", unsure: false, example };
   const named = /^(day|month|year)([-./])(day|month|year)\2(day|month|year)/.exec(format ?? "");
   if (!named) return { order: null, sep: "", unsure: false, example };
   return { order: [named[1], named[3], named[4]] as Dates["order"], sep: named[2], unsure: format!.endsWith("(assumed)"), example };
@@ -115,7 +119,7 @@ async function read(source: Source, settings: Settings) {
 }
 
 export async function preview(source: Source, settings: Settings): Promise<Preview> {
-  const { raw, table, picks, tours, floor, issues, timeFormat } = await read(source, settings);
+  const { raw, table, picks, tours, floor, issues, timeFormat, doubts, noClock } = await read(source, settings);
   let from = Infinity;
   let to = -Infinity;
   for (const p of picks) {
@@ -131,18 +135,26 @@ export async function preview(source: Source, settings: Settings): Promise<Previ
     tours: tours.length,
     span: picks.length ? [from, to] : null,
     dates: datesOf(raw, settings, timeFormat),
+    doubts,
+    noClock,
   };
 }
 
+/** The last count, so that changing only a cart or the number of swaps doesn't route every trip again. */
+let last: { key: string; result: AuditResult } | null = null;
+
 export async function count(source: Source, settings: Settings, params: AuditParams, onWork: OnWork): Promise<Tally> {
-  const { picks, tours, floor, issues } = await read(source, settings);
+  const { raw, picks, tours, floor, issues, doubts, noClock } = await read(source, settings);
   if (!picks.length) throw new Error("no picks");
-  const input = { layout: floor.layout, stops: floor.stops, picks, tours, params };
-  const result = audit(input, (p) => {
+  const input = { layout: floor.layout, stops: floor.stops, picks, tours, params, noClock };
+  const key = JSON.stringify([source.id, source.sheet, settings.mapping, settings.pattern.split, settings.pattern.roles, settings.floor, settings.monthFirst]);
+  const onProgress = (p: Progress) => {
     // The engine brackets a stage with 0/1 and 1/1, and closes the swaps at the limit even when fewer were found.
     if (p.total <= 1 && p.stage !== "routes") return;
     if (p.stage === "slotting" && p.done === p.total) return;
     onWork(p);
-  });
-  return { settings, input, result, aisleNames: floor.aisleNames, issues, unknown: floor.unknown };
+  };
+  const result = audit(input, onProgress, last?.key === key ? last.result : undefined);
+  last = { key, result };
+  return { settings, input, result, aisleNames: floor.aisleNames, issues, unknown: floor.unknown, lost: Math.max(0, raw.meta.totalRows - picks.length), doubts: [...doubts, ...resultDoubts(result)], noClock };
 }

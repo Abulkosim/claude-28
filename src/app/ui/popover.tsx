@@ -9,7 +9,7 @@ export const PopoverTrigger = P.Trigger;
 export function PopoverContent({ className, ...props }: ComponentProps<typeof P.Content>) {
   return (
     <P.Portal>
-      <P.Content sideOffset={8} align="start" collisionPadding={12} className={cn(surface, "w-[min(320px,calc(100vw-24px))] p-4 text-sm", className)} {...props} />
+      <P.Content sideOffset={8} align="start" collisionPadding={12} className={cn(surface, "w-[min(380px,calc(100vw-24px))] p-4 text-sm", className)} {...props} />
     </P.Portal>
   );
 }

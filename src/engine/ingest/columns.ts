@@ -1,4 +1,5 @@
 import type { ColumnGuess, ColumnMapping, Role, Table } from "../types";
+import { guessRows } from "./rows";
 import { guessLocationPattern, splitLocation } from "./location";
 import { parseQuantities } from "./quantity";
 import { clockReader, digitClock, TimeReader } from "./time";
@@ -65,8 +66,7 @@ export function guessColumns(table: Table): ColumnGuess {
     take(role, col, score);
   }
   const values = (col: number) => rows.map((r) => (r[col] ?? "").trim());
-  const maybe = (col: number | null) => (col === null ? null : values(col));
-  if (mapping.tour !== null && !isTrip(values(mapping.tour), maybe(mapping.picker), maybe(mapping.order))) {
+  if (mapping.tour !== null && tripTrouble(table, mapping, mapping.tour)) {
     used.delete(mapping.tour);
     mapping.tour = null;
     delete confidence.tour;
@@ -92,6 +92,8 @@ export function guessColumns(table: Table): ColumnGuess {
       delete confidence.date;
     }
   }
+  const filter = guessRows(table, mapping);
+  if (filter) mapping.rows = filter;
   return { mapping, confidence };
 }
 
@@ -144,7 +146,7 @@ function namedParts(headers: string[], rows: string[][]): Parts | null {
 }
 
 /** True when the same item sits on the same shelf in several zones: then the zone is about something else. */
-function zoneWanders(headers: string[], rows: string[][], [zone, ...place]: number[]): boolean {
+export function zoneWanders(headers: string[], rows: string[][], [zone, ...place]: number[]): boolean {
   const sku = headers.findIndex((h) => (matchHeader(h).sku ?? 0) > 0.7);
   if (sku < 0) return false;
   const seen = new Map<string, { n: number; zones: Set<string> }>();
@@ -180,33 +182,67 @@ function bareParts(headers: string[], rows: string[][]): Parts | null {
   return best;
 }
 
+export type TripTrouble = "per-row" | "shared" | "splits-orders";
+
 /**
- * True when a "trip" column names walks. A number that changes on every row is
- * a task, and one that several people work on at once is a wave or a route:
- * trips built from those would be one line or a whole shift long.
+ * Why a "trip" column does not name walks, or null when it does. A number
+ * that changes on every row is a task. One that several people work on at once
+ * is a wave or a route. One that changes inside most orders is a lot or a box. A cart that goes from one person to the next is
+ * neither. With no orders to go by, a shared number is still the best there is.
  */
-export function isTrip(trips: string[], pickers: string[] | null, orders: string[] | null): boolean {
-  const lines = new Map<string, number>();
-  const people = new Map<string, Set<string>>();
-  const loads = new Map<string, Set<string>>();
-  let n = 0;
-  trips.forEach((t, i) => {
-    if (!t) return;
-    n++;
-    lines.set(t, (lines.get(t) ?? 0) + 1);
-    if (pickers) people.set(t, (people.get(t) ?? new Set()).add(pickers[i]));
-    if (orders) {
-      const key = `${t}|${pickers?.[i] ?? ""}`;
-      loads.set(key, (loads.get(key) ?? new Set()).add(orders[i]));
+export function tripTrouble(table: Table, mapping: ColumnMapping, col: number): TripTrouble | null {
+  const cell = (r: string[], c: number | null) => (c === null ? "" : (r[c] ?? "").trim());
+  const rows = table.rows.filter((r) => cell(r, col) !== "");
+  const lines = new Set(rows.map((r) => cell(r, col)));
+  if (rows.length >= 20 && lines.size > rows.length * 0.8) return "per-row";
+  if (mapping.order === null) return null;
+
+  const inOrder = new Map<string, { n: number; ids: Set<string> }>();
+  for (const r of rows) {
+    const order = cell(r, mapping.order);
+    if (!order) continue;
+    const key = `${order}|${cell(r, mapping.picker)}`;
+    const o = inOrder.get(key) ?? { n: 0, ids: new Set<string>() };
+    o.n++;
+    o.ids.add(cell(r, col));
+    inOrder.set(key, o);
+  }
+  const longer = [...inOrder.values()].filter((o) => o.n > 1);
+  if (longer.length >= 10 && longer.filter((o) => o.ids.size > 1).length > longer.length / 2) return "splits-orders";
+  if (mapping.picker === null) return null;
+
+  // Whatever the order of the file, look at each number along the clock.
+  const byTime = clockOrder(rows.map((r) => cell(r, mapping.time)), rows.map((r) => cell(r, mapping.date)));
+  const seen = new Map<string, { n: number; changes: number; who: string; people: Set<string> }>();
+  for (const i of byTime) {
+    const [key, who] = [cell(rows[i], col), cell(rows[i], mapping.picker)];
+    if (!who) continue;
+    const s = seen.get(key);
+    if (!s) seen.set(key, { n: 1, changes: 0, who, people: new Set([who]) });
+    else {
+      s.n++;
+      if (s.who !== who) s.changes++;
+      s.who = who;
+      s.people.add(who);
     }
+  }
+  const busy = [...seen.values()].filter((s) => s.n > 1);
+  const mixed = busy.filter((s) => s.changes > Math.max(s.people.size - 1, s.n * 0.25));
+  return mixed.length > busy.length * 0.3 ? "shared" : null;
+}
+
+/** The rows in the order of their times. In the order of the file where there are none. */
+function clockOrder(times: string[], dates: string[]): number[] {
+  const time = clockReader(times, dates.some(Boolean));
+  const date = new TimeReader(dates);
+  const at = times.map((s, i) => {
+    const ok = time.read(s);
+    let day = ok ? time.day : NaN;
+    if (Number.isNaN(day)) day = date.read(dates[i]) ? date.day : 0;
+    const tod = ok && !Number.isNaN(time.tod) ? time.tod : date.tod;
+    return day + (Number.isNaN(tod) ? 0 : tod);
   });
-  if (n >= 20 && lines.size > n * 0.8) return false;
-  if (!orders) return true;
-  const busy = [...lines.keys()].filter((t) => lines.get(t)! > 1);
-  if (pickers && busy.filter((t) => people.get(t)!.size > 1).length > busy.length * 0.3) return false;
-  const sizes = [...loads.values()].map((s) => s.size).sort((a, b) => a - b);
-  // Nobody pushes a cart with two dozen orders on it.
-  return (sizes[sizes.length >> 1] ?? 0) <= 24;
+  return at.map((_, i) => i).sort((a, b) => at[a] - at[b] || a - b);
 }
 
 /** 0..1 for each role, from the values only. 0 means the values rule the role out. */

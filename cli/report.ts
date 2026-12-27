@@ -1,17 +1,18 @@
-import type { AuditResult, Doubt, Issue, Layout, Table } from "../src/engine/types";
+import type { AuditResult, Doubt, Issue, Layout, Table, TripRule, TripSummary } from "../src/engine/types";
 
 export interface Full {
   file: string;
   reading: {
     format: Table["meta"];
     columns: Record<string, string | null>;
-    location: { roles: string[]; fit: number; examples: { code: string; tokens: string[] }[] };
+    location: { roles: string[]; fit: number; rowFit?: number; examples: { code: string; tokens: string[] }[] };
     timeFormat: string | null;
     issues: Issue[];
     doubts: Doubt[];
     unknownLocations: { code: string; count: number }[];
+    trips: TripSummary;
   };
-  floor: Layout & { aisleNames: string[]; bays: number; bayLength?: number; door?: string };
+  floor: Layout & { aisleNames: string[]; bays: number; bayLength?: number; door?: string; paired?: boolean; oddEven?: boolean; crossEvery?: number | null };
   result: AuditResult;
 }
 
@@ -33,8 +34,29 @@ const int = (n = 0) => n.toLocaleString("en");
 
 const visits = (n: number) => `${int(n)} visit${n === 1 ? "" : "s"}`;
 
+/** Each rule as the end of "A trip is ...". */
+const RULES: Record<TripRule, (gap: number | null) => string> = {
+  "trip-column": () => "each value of the trip column",
+  "trip-column-pauses": (gap) => `each value of the trip column, and a new one after a stop long enough to go to the door, or a pause of ${gap} min`,
+  orders: () => "each order",
+  "orders-chained": () => "the orders a picker took on one cart: picked in turns, or with no time to go to the door between them",
+  pauses: (gap) => `the picks of one person until a pause of ${gap} min`,
+};
+
+/** How the trips were cut, and what they look like. */
+export function tripLines({ rule, auto, gapMin, trips, picksPerTrip, minutesPerTrip, ordersPerTrip, outside, choices }: TripSummary): string[] {
+  const usual = [`${int(picksPerTrip)} pick${picksPerTrip === 1 ? "" : "s"}`];
+  if (minutesPerTrip !== null) usual.push(`${minutesPerTrip} min`);
+  if (ordersPerTrip > 0) usual.push(`${int(ordersPerTrip)} order${ordersPerTrip === 1 ? "" : "s"}`);
+  const out = [`A trip is ${RULES[rule](gapMin)}${auto ? " (our guess)" : ""}.`, `${int(trips)} trips. The middle one has ${usual.join(", ")}.`];
+  if (outside > 0) out.push(`${outside < 0.005 ? "Under 1" : Math.round(outside * 100)}% of the picks are in trips longer than two hours or 300 picks.`);
+  const others = choices.filter((c) => c.rule !== rule);
+  if (others.length) out.push(`Other ways to cut: ${others.map((c) => `--trips ${c.rule} (${int(c.trips)})`).join(", ")}.`);
+  return out;
+}
+
 /** A doubt as a sentence or two. */
-export function doubtLine({ kind, n, m, example }: Doubt): string {
+export function doubtLine({ kind, n, m, example, values = [], reason, level }: Doubt): string {
   switch (kind) {
     case "no-time":
       return "There is no time column, so the order of the picks is unknown.";
@@ -43,13 +65,13 @@ export function doubtLine({ kind, n, m, example }: Doubt): string {
     case "giant-trips":
       return n === 1 ? `All ${int(m)} picks fell into one trip.` : `Half of the ${int(n)} trips have ${int(m)} picks or more. That is a whole shift, not one walk.`;
     case "one-pick-trips":
-      return `${int(n)} of ${int(m)} trips have one pick. The order or trip column is probably not what it seems.`;
+      return `${int(n)} of ${int(m)} trips have one pick. Either the column used for trips is really a line number, or each trip is a single pick and there is no order to improve.`;
     case "no-walk-order":
       return `In ${int(n)} of ${int(m)} trips every line has the same time, so the log doesn't show the walking order.`;
     case "nothing-placed":
       return `None of the ${int(n)} rows could be placed on a floor.`;
     case "deep-floor":
-      return `An aisle comes out ${int(n)} m long. The bay is probably another part of the code.`;
+      return `An aisle comes out ${int(n)} m long. Check the bay length. If it is right, the bay may be another part of the code.`;
     case "sparse-bays":
       return `Only ${int(n)} of ${int(m)} bay positions are ever used. The bay is probably another part of the code.`;
     case "sparse-floor":
@@ -75,11 +97,35 @@ export function doubtLine({ kind, n, m, example }: Doubt): string {
     case "orders-merged":
       return `${int(n)} trips carry several orders that were picked in turns. Each was counted as one walk.`;
     case "trip-column-ignored":
-      return `The column ${example} was not used for trips: it changes on every row, or several people share its values.`;
+      return `The column ${example} was not used for trips: ${reason === "per-row" ? "its value changes on every row" : reason === "splits-orders" ? "its value changes inside most orders" : "several people have the same value at once"}.`;
     case "mixed-dates":
       return `Dates come in two styles: ${int(n)} rows with the day first, ${int(m)} with the month first.`;
     case "returns":
       return `${int(n)} rows have a negative quantity, such as ${example}. They are returns, so they were left out.`;
+    case "two-readings":
+      if (values[0] === "orders-chained") return `Orders seem to be picked one after another on one cart: ${int(n)} trips. If each order was its own trip, there are ${int(m)}.`;
+      if (values[0] === "trip-column-pauses") return `The numbers in ${example ?? "the trip column"} seem to be used again: ${int(n)} trips with a new one after each long stop. Without that, there are ${int(m)}.`;
+      return `Each value of ${example ?? "the trip column"} was counted as one trip: ${int(n)} trips. If a new one starts after each long stop, there are ${int(m)}.`;
+    case "no-picker-column":
+      return `There is no picker column, so each of the ${int(n)} orders was counted as a trip. If several orders share a cart, the real walk is much shorter.`;
+    case "long-trips":
+      return `Half of the ${int(n)} trips last ${m} hours or more. That is a whole shift, not one walk.`;
+    case "too-far-for-the-clock":
+      return `The log would need ${int(n)} km of walking in ${int(m)} hours. ${level === "stop" ? "Nobody walks that fast." : "That is faster than people walk while picking."} The bay length or the aisle spacing is probably too large.`;
+    case "scanned-later":
+      return `${int(n)} of ${int(m)} moves inside trips are faster than a person can walk. The times were not all recorded at the shelf, so the order of the scans is not always the order of the walk, and the waste may be overstated.`;
+    case "stray-dates":
+      return n === 1 ? `One row is dated far from the rest, ${example}. It was left out.` : `${int(n)} rows are dated far from the rest, such as ${example}. They were left out.`;
+    case "negative-quantities":
+      return `${int(n)} of ${int(m)} quantities are below zero, as in stock movements. They were counted as picks.`;
+    case "rows-filtered":
+      return `Only rows with ${values.map((v) => v || "a blank").join(", ")} in the column ${example} were counted. ${int(n)} of ${int(m)} rows were left out.`;
+    case "several-floors":
+      return `The codes start with ${int(n)} floors, buildings or zones: ${values.join(", ")}. Their aisles were laid side by side.`;
+    case "zone-left-out":
+      return `The same locations come up under several values of the column ${example}. If they are different shelves, that column belongs to the location.`;
+    case "no-header":
+      return "The file has no column names, so the columns were guessed from what is in them.";
     case "high-waste":
       return `${n}% of the walk comes out as wasted. That is unusually high. Check the reading.`;
   }
@@ -102,7 +148,10 @@ export function skippedLine(total: number, picks: number, issues: Issue[], doubt
     rest -= n;
   };
   for (const i of issues) if (LEFT_OUT[i.kind]) add(i.count, LEFT_OUT[i.kind]!);
-  add(doubts.find((d) => d.kind === "returns")?.n ?? 0, "returned");
+  const told = (kind: Doubt["kind"]) => doubts.find((d) => d.kind === kind)?.n ?? 0;
+  add(told("rows-filtered"), "that are not picks");
+  add(told("returns"), "returned");
+  add(told("stray-dates"), "dated far from the rest");
   add(rest, "cut short");
   return `Skipped ${int(skipped)} of ${int(total)} rows: ${parts.join(", ")}.`;
 }
@@ -142,24 +191,33 @@ export function report(full: Full, opts: { speed: number; cost: number | null })
       `${full.floor.crossAisles.length - 1} block${full.floor.crossAisles.length === 2 ? "" : "s"}.`,
   );
   if (full.floor.bayLength !== undefined) {
+    const { paired, oddEven, crossEvery } = full.floor;
+    out.push(`Counted with ${full.floor.bayLength} m bays, ${full.floor.aislePitch} m between aisles, the door at ${full.floor.door ?? "the left end"},`);
     out.push(
-      `Counted with ${full.floor.bayLength} m bays, ${full.floor.aislePitch} m between aisles, the door at ${full.floor.door ?? "the left end"}. ` +
-        "Other sizes give other metres: set --bay, --pitch and --door to your floor.",
+      `  ${paired ? "two rack names to one walking aisle" : "every rack name its own walking aisle"} (--paired), ` +
+        `${oddEven ? "odd bays facing even bays" : "all bays in one line"} (--odd-even), ` +
+        `${crossEvery ? `a middle cross aisle after every ${crossEvery} bays` : "no middle cross aisle"} (--cross-every).`,
     );
+    out.push("  Another floor gives other metres, often by a third. Set these, --bay, --pitch and --door to yours.");
   }
   out.push("");
+  out.push("Trips");
+  for (const line of tripLines(full.reading.trips)) out.push(`  ${line}`);
+  out.push("");
   out.push("Ways to get it back");
-  const row = (name: string, saved: number, note: string) => `  ${name.padEnd(34)}${`-${km(saved)}`.padStart(10)}   ${note}`.trimEnd();
-  const sorted = m.walked - m.sShape;
-  out.push(sorted > 0 ? row("Sort the pick list by aisle", sorted, "a sort rule, no moves") : `  ${"Sort the pick list by aisle".padEnd(34)}${"0 m".padStart(10)}   a simple sort would not help here`);
-  out.push(row("The shortest order for every trip", waste, "needs a route for each trip"));
+  // Each row is what that way adds.
+  const row = (name: string, saved: number, note: string) => `  ${name.padEnd(37)}${(saved > 0 ? `-${km(saved)}` : "0 m").padStart(10)}   ${note}`.trimEnd();
+  const sorted = m.walked - m.sorted;
+  const sortNote = m.sortRule === "serpentine" ? "one fixed sort: up one aisle, down the next" : "one fixed sort: aisle by aisle, front to back";
+  out.push(row("Sort the pick list by aisle and bay", sorted, sorted > 0 ? sortNote : "a fixed sort would not help here"));
+  out.push(row("The shortest order for every trip", waste, "a route for each trip, includes the sort"));
   if (r.batching.available) {
-    out.push(row("Put orders on one cart", m.walked - m.batched, "includes the shortest order"));
+    out.push(row("Put orders on one cart", m.best - m.batched, "on top of the shortest order"));
   } else if (r.batching.reason) {
-    out.push(`  ${"Put orders on one cart".padEnd(34)}${"?".padStart(10)}   ${r.batching.reason === "no-clock" ? "the log has no time of day, so carts can't be planned" : "most rows have no order number, so carts can't be planned"}`);
+    out.push(`  ${"Put orders on one cart".padEnd(37)}${"?".padStart(10)}   ${r.batching.reason === "no-clock" ? "the log has no time of day, so carts can't be planned" : "most rows have no order number, so carts can't be planned"}`);
   }
   if (r.slotting.swaps.length > 0) {
-    out.push(row(`Move fast items closer`, m.walked - m.slotted, `${r.slotting.swaps.length} swaps, includes the shortest order${r.slotting.exact ? "" : ", estimated"}`));
+    out.push(row("Move fast items closer", m.best - m.slotted, `${r.slotting.swaps.length} swaps, on top of the shortest order${r.slotting.exact ? "" : ", estimated"}${r.slotting.cut ? ", there may be more" : ""}`));
   }
   out.push(row("All together", m.walked - m.combined, ""));
   if (r.slotting.swaps.length > 0) {
@@ -172,10 +230,11 @@ export function report(full: Full, opts: { speed: number; cost: number | null })
   out.push("");
   out.push("How this was counted");
   out.push("  Walked: door, the picks in the order they were scanned, door, by the shortest way.");
-  out.push("  With the floor sizes above, the real walk was at least this long.");
   // Nothing in the log can confirm this, so it has to be said.
-  const { tour, order } = full.reading.columns;
-  if (!tour) out.push(order ? "  No trip column: each order is taken to start and end at the door." : "  No trip or order column: a new trip starts after a pause, and starts and ends at the door.");
+  const { rule } = full.reading.trips;
+  if (rule === "orders" || rule === "orders-chained") out.push(`  ${full.reading.columns.tour ? "Each" : "No trip column: each"} order is taken to start and end at the door. If pickers put more orders on a cart than we could see, the walk above is too long.`);
+  else if (rule === "pauses") out.push("  No trip or order number: a trip is taken to start and end at the door, with a pause between two trips.");
+  else out.push("  If the trips and the floor above are right, the real walk was at least this long.");
   out.push(
     r.exactShare === 1
       ? "  Best order: proven shortest for every trip."

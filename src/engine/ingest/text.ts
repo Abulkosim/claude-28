@@ -1,4 +1,5 @@
 import { ReadError } from "./errors";
+import { matchedRoles } from "./words";
 
 const decode = (enc: string, bytes: Uint8Array, fatal = false) => new TextDecoder(enc, { fatal }).decode(bytes);
 
@@ -62,15 +63,14 @@ function looksLikeText(text: string): boolean {
 }
 
 /**
- * Cyrillic words are runs of high bytes. Western words are ASCII with a lone
- * accented letter here and there. Chinese (GB18030) characters come in byte
- * pairs, so every run has an even length and uses the whole high range.
+ * Western words are ASCII with a lone accented letter here and there. Cyrillic
+ * and Chinese words are runs of high bytes, and most Chinese text can also be
+ * read as Cyrillic letters. So those two are both tried, and the one that
+ * looks more like words wins.
  */
 function guessLegacy(bytes: Uint8Array): "windows-1251" | "windows-1252" | "gb18030" {
   let high = 0;
-  let letters = 0; // 0xC0..0xFF: all of Russian in cp1251
   let inRuns = 0;
-  let oddRuns = 0;
   let loneCapitals = 0;
   for (let i = 0; i < bytes.length; ) {
     if (bytes[i] < 0x80) {
@@ -78,26 +78,59 @@ function guessLegacy(bytes: Uint8Array): "windows-1251" | "windows-1252" | "gb18
       continue;
     }
     const from = i;
-    while (i < bytes.length && bytes[i] >= 0x80) {
-      if (bytes[i] >= 0xc0) letters++;
-      i++;
-    }
+    while (i < bytes.length && bytes[i] >= 0x80) i++;
     const run = i - from;
     high += run;
     if (run > 1) inRuns += run;
     // A capital on its own, as in "А-12-3", names an aisle in Russian. No French code has the word "À" in it.
     else if (bytes[from] >= 0xc0 && bytes[from] <= 0xdf && !isLetter(bytes[from - 1]) && !isLetter(bytes[i])) loneCapitals++;
-    if (run % 2) oddRuns++;
   }
-  if (oddRuns === 0 && letters < high * 0.85) {
-    try {
-      decode("gb18030", bytes, true);
-      return "gb18030";
-    } catch {
-      // not Chinese
-    }
+  if (inRuns + loneCapitals < high * 0.5) return "windows-1252";
+  if (inRuns < high * 0.7) return "windows-1251";
+  let chinese: string;
+  try {
+    chinese = decode("gb18030", bytes, true);
+  } catch {
+    return "windows-1251";
   }
-  return inRuns + loneCapitals >= high * 0.5 ? "windows-1251" : "windows-1252";
+  const russian = decode("windows-1251", bytes);
+  return likeChinese(chinese) + headerWords(chinese) > likeRussian(russian) + headerWords(russian) ? "gb18030" : "windows-1251";
 }
 
 const isLetter = (b: number | undefined) => b !== undefined && ((b >= 65 && b <= 90) || (b >= 97 && b <= 122));
+
+/** Column names we know in the best of the first rows, up to 1. Three settle it. */
+function headerWords(text: string): number {
+  const rows = text.slice(0, 20_000).split(/\r\n|\r|\n/).slice(0, 30);
+  return Math.min(1, Math.max(...rows.map((r) => matchedRoles(r.split(/[,;\t|]/).map((c) => c.replace(/^\s*"|"\s*$/g, ""))))) / 3);
+}
+
+/** Share of the characters that are among the 3,755 everyday ones, which GB2312 keeps in one block. */
+function likeChinese(text: string): number {
+  let n = 0;
+  let common = 0;
+  for (const c of text.slice(0, 50_000)) {
+    if (c.charCodeAt(0) < 128) continue;
+    n++;
+    if (EVERYDAY.has(c)) common++;
+  }
+  return n ? common / n : 0;
+}
+
+/** Share of the characters that are Cyrillic letters, less the capitals that turn up inside a word. */
+function likeRussian(text: string): number {
+  let n = 0;
+  let good = 0;
+  let before = "";
+  for (const c of text.slice(0, 50_000)) {
+    if (c.charCodeAt(0) > 127) {
+      n++;
+      if (/[А-Яа-яЁё№]/.test(c)) good += /[а-яё]/.test(before) && /[А-ЯЁ]/.test(c) ? -1 : 1;
+    }
+    before = c;
+  }
+  return n ? good / n : 0;
+}
+
+const EVERYDAY = new Set<string>();
+for (let a = 0xb0; a <= 0xd7; a++) for (let b = 0xa1; b <= 0xfe; b++) EVERYDAY.add(decode("gb18030", Uint8Array.of(a, b)));

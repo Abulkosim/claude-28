@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import type { DoubtKind, Issue } from "../src/engine/types";
 import { SAMPLE } from "../src/engine/synth";
-import { doubtLine, report, skippedLine, type Full } from "./report";
+import { doubtLine, km, report, skippedLine, type Full } from "./report";
 
 const dir = mkdtempSync(join(tmpdir(), "qadam-"));
 afterAll(() => rmSync(dir, { recursive: true }));
@@ -74,18 +74,60 @@ describe("qadam audit", () => {
   it("says when a sort, carts or exact swaps are not to be had", () => {
     const { metres, batching, slotting } = full.result;
     const text = report(
-      { ...full, result: { ...full.result, metres: { ...metres, sShape: metres.walked + 5 }, batching: { ...batching, available: false, reason: "no-clock" }, slotting: { ...slotting, exact: false } } },
+      { ...full, result: { ...full.result, metres: { ...metres, sorted: metres.walked + 5 }, batching: { ...batching, available: false, reason: "no-clock" }, slotting: { ...slotting, exact: false, cut: true } } },
       { speed: 1.2, cost: null },
     );
-    expect(text).toContain("a simple sort would not help here");
+    expect(text).toMatch(/Sort the pick list by aisle and bay +0 m/);
+    expect(text).toContain("a fixed sort would not help here");
     expect(text).toContain("no time of day");
-    expect(text).toContain("estimated");
+    expect(text).toContain("estimated, there may be more");
+  });
+
+  it("each way to save shows what it adds", () => {
+    const m = full.result.metres;
+    const text = run("audit", sample).stdout;
+    for (const [name, saved, note] of [
+      ["The shortest order for every trip", m.walked - m.best, "includes the sort"],
+      ["Put orders on one cart", m.best - m.batched, "on top of the shortest order"],
+      ["Move fast items closer", m.best - m.slotted, "on top of the shortest order"],
+      ["All together", m.walked - m.combined, ""],
+    ] as const) {
+      const line = text.split("\n").find((l) => l.includes(name))!;
+      expect(line).toContain(` -${km(saved)}`);
+      expect(line).toContain(note);
+    }
+  });
+
+  it("names the floor settings that are off, with their options", () => {
+    const text = run("audit", sample).stdout;
+    for (const o of ["--paired", "--odd-even", "--cross-every", "--bay", "--pitch", "--door"]) expect(text).toContain(o);
+    expect(run("audit", sample, "--paired").stdout).toContain("two rack names to one walking aisle");
+  });
+
+  it("promises a lower bound only when the log says what a trip is", () => {
+    const bound = "If the trips and the floor above are right, the real walk was at least this long.";
+    expect(run("audit", sample).stdout).toContain(bound);
+    const f = file("orders.csv", `${HEAD}\n${rows((i) => `${at(i)},P${i % 5},O${Math.floor(i / 20)}-${i % 5},${loc(i)}`)}`);
+    const text = run("audit", f, "--anyway").stdout;
+    expect(text).not.toContain("at least this long");
+    expect(text).toContain("each order is taken to start and end at the door");
+  });
+
+  it("cuts trips by the rule it is given, and says how", () => {
+    expect(run("audit", sample).stdout).toContain("A trip is each value of the trip column (our guess).");
+    const { counts } = (JSON.parse(run("audit", sample, "--trips", "orders", "--json").stdout) as Full).result;
+    expect(counts.tours).toBe(820);
+    expect(run("audit", sample, "--trips", "orders").stdout).toContain("A trip is each order.");
+    expect(run("audit", sample, "--trips", "waves").stderr).toContain("--trips needs one of");
+    const f = file("short.csv", `time,picker,location\n${rows((i) => `${at(i)},P${i % 5},${loc(i)}`)}`);
+    expect(run("audit", f, "--trips", "orders").stderr).toContain("can't be cut by \"orders\"");
   });
 });
 
 it("rows that are cut short make up the difference", () => {
   const issue = (kind: Issue["kind"], count: number): Issue => ({ kind, count, row: 1, example: "" });
   expect(skippedLine(100, 90, [issue("short-row", 9), issue("bad-time", 4), issue("bad-quantity", 50)], [{ kind: "returns", level: "warn", n: 1 }])).toBe("Skipped 10 of 100 rows: 4 with a time that can't be read, 1 returned, 5 cut short.");
+  expect(skippedLine(100, 80, [], [{ kind: "rows-filtered", level: "warn", n: 17 }, { kind: "stray-dates", level: "warn", n: 3 }])).toBe("Skipped 20 of 100 rows: 17 that are not picks, 3 dated far from the rest.");
   expect(skippedLine(100, 100, [issue("duplicate-header", 1)], [])).toBeNull();
 });
 
@@ -95,6 +137,8 @@ it("every doubt has a sentence", () => {
     "deep-floor": true, "sparse-bays": true, "sparse-floor": true, "short-aisles": true, "date-locations": true, "opaque-locations": true,
     "many-left-out": true, "filled-down": true, "mixed-rows": true, "other-sheets": true, "sheets-joined": true, "not-first-sheet": true,
     "orders-merged": true, "trip-column-ignored": true, "mixed-dates": true, returns: true, "high-waste": true,
+    "two-readings": true, "no-picker-column": true, "long-trips": true, "too-far-for-the-clock": true, "scanned-later": true, "stray-dates": true,
+    "negative-quantities": true, "rows-filtered": true, "several-floors": true, "zone-left-out": true, "no-header": true,
   };
   for (const kind of Object.keys(kinds) as DoubtKind[]) {
     const line = doubtLine({ kind, level: "warn", n: 2, m: 9, example: "X1" });

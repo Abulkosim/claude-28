@@ -1,4 +1,5 @@
 import type { ColumnMapping, Table } from "../types";
+import { keeper } from "./rows";
 
 export type IdRole = "order" | "picker" | "tour";
 
@@ -20,8 +21,10 @@ export function idColumn(table: Table, mapping: ColumnMapping, role: IdRole): Id
   const values = table.rows.map((r) => (r[col] ?? "").trim());
   // A row without a location is no pick, but it may be the line that names the order.
   const place = mapping.locParts ?? (mapping.loc === null ? [] : [mapping.loc]);
-  const used = table.rows.map((r, i) => values[i] !== "" || place.some((c) => (r[c] ?? "").trim() !== ""));
-  const filled = groupedStarts(values, used) ? fillDown(values, used) : 0;
+  const kept = keeper(mapping);
+  const used = table.rows.map((r, i) => kept(r) && (values[i] !== "" || place.some((c) => (r[c] ?? "").trim() !== "")));
+  const starts = groupedStarts(values, used) || (role !== "order" && followsOrder(table, mapping, values, used));
+  const filled = starts ? fillDown(values, used) : 0;
   return { values: role === "order" ? withoutLines(values) : values, filled };
 }
 
@@ -51,6 +54,25 @@ function groupedStarts(values: string[], used: boolean[]): boolean {
     before = v;
   }
   return blank >= Math.max(3, (written + blank) * 0.15) && same <= neighbours * 0.05 && blank > same * 10;
+}
+
+/**
+ * True when the order is written once for each group and this column is blank
+ * on the same rows. One person can have two orders running, so the names alone
+ * would not show it.
+ */
+function followsOrder(table: Table, mapping: ColumnMapping, values: string[], used: boolean[]): boolean {
+  if (mapping.order === null) return false;
+  const orders = table.rows.map((r) => (r[mapping.order!] ?? "").trim());
+  if (!groupedStarts(orders, used)) return false;
+  let blank = 0;
+  let same = 0;
+  for (let i = 0; i < values.length; i++) {
+    if (!used[i] || orders[i] !== "") continue;
+    blank++;
+    if (values[i] === "") same++;
+  }
+  return same >= blank * 0.98 && values[used.indexOf(true)] !== "";
 }
 
 function fillDown(values: string[], used: boolean[]): number {

@@ -540,7 +540,7 @@ describe("odd shifts", () => {
       input.tours.push({ id: `${k}`, picker: "p", start: t[0], end: t[t.length - 1], picks, orders: [] });
       const stops = at.map(([aisle, y]) => ({ aisle, y }));
       const length = routeLength(layout, stops);
-      tours.push({ walked: length, best: length, sShape: length, bestOrder: at.map((_, i) => i), exact: true, method: "recorded" });
+      tours.push({ walked: length, best: length, sShape: length, sorted: length, bestOrder: at.map((_, i) => i), exact: true, method: "recorded" });
     });
     const total = tours.reduce((n, r) => n + r.walked, 0);
     return buildShift(input, { tours, metres: { walked: total, best: total } } as AuditResult);

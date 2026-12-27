@@ -115,6 +115,21 @@ function columnsOf(cuts: string[][]): Column[] {
   });
 }
 
+/** Share of the locations in a file that fit, counting a code as often as it is written. Blank ones don't count. */
+export function rowFit(locations: string[], pattern: LocationPattern): number {
+  const known = new Map<string, boolean>();
+  let n = 0;
+  let good = 0;
+  for (const code of locations) {
+    if (!code) continue;
+    let fits = known.get(code);
+    if (fits === undefined) known.set(code, (fits = splitLocation(code, pattern) !== null));
+    n++;
+    if (fits) good++;
+  }
+  return n ? good / n : 0;
+}
+
 /** The cuts that have the most common number of tokens. */
 function majority(cuts: (string[] | null)[]): string[][] {
   const count = new Map<string, number>();
@@ -171,6 +186,7 @@ export function guessLocationPattern(codes: string[]): LocationPattern {
   let fits = 0;
   for (const code of all) if (splitLocation(code, pattern)) fits++;
   pattern.fit = all.length ? fits / all.length : 0;
+  pattern.rowFit = rowFit(codes, pattern);
   // One token can't be both an aisle and a bay.
   if (!pattern.roles.includes("aisle")) pattern.fit *= 0.3;
   return pattern;

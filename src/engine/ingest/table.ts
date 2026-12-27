@@ -113,7 +113,9 @@ const TOTAL =
 
 function toTable(records: string[][], meta: Pick<Table["meta"], "format" | "delimiter" | "encoding" | "sheet">): Table {
   const headerRow = findHeader(records);
-  let headers = records[headerRow].map((h) => h.replace(/^\ufeff/, "").replace(/\s+/g, " ").trim());
+  // No names at all. The columns get made-up ones, and the values must speak for themselves.
+  const plain = headerRow < 0;
+  let headers = (plain ? records.reduce((a, b) => (b.length > a.length ? b : a)).map((_, c) => `Column ${c + 1}`) : records[headerRow]).map((h) => h.replace(/^\ufeff/, "").replace(/\s+/g, " ").trim());
   let end = records.length;
   while (end > headerRow + 1 && blank(records[end - 1])) end--;
 
@@ -144,7 +146,14 @@ function toTable(records: string[][], meta: Pick<Table["meta"], "format" | "deli
   if (width > headers.length) headers = [...headers, ...Array<string>(width - headers.length).fill("")];
   // Excel leaves empty cells at the end of a row out of the file. That is not a broken row.
   if (meta.format === "xlsx") for (const r of rows) if (r.length) while (r.length < width) r.push("");
-  return { headers, rows, meta: { ...meta, headerRow, totalRows } };
+  const table: Table = { headers, rows, meta: { ...meta, headerRow, totalRows } };
+  if (plain) {
+    const { mapping, confidence } = guessColumns(table);
+    const sure = (x: number | undefined) => (x ?? 0) >= 0.5;
+    const read = totalRows >= 10 && mapping.loc !== null && sure(confidence.loc) && (sure(confidence.time) || sure(confidence.date));
+    if (!read) throw new ReadError("no-header");
+  }
+  return table;
 }
 
 /** Most frequent number; the larger one on a tie. */
@@ -159,6 +168,7 @@ function commonest(xs: number[]): number {
   return best;
 }
 
+/** Index of the row with the column names, or -1 when the file starts with data. */
 function findHeader(records: string[][]): number {
   const rows: { i: number; n: number }[] = [];
   for (let i = 0; i < records.length && rows.length < 300; i++) {
@@ -191,7 +201,7 @@ function findHeader(records: string[][]): number {
     // Otherwise the first row about as wide as the rest, unless it is already data.
     const k = rows.findIndex((r) => r.n >= Math.ceil(usual * 0.6));
     const below = rows.slice(k + 1, k + 4).map((r) => records[r.i]);
-    if (looksLikeData(records[rows[k].i], below)) throw new ReadError("no-header");
+    if (looksLikeData(records[rows[k].i], below)) return -1;
     best = rows[k].i;
   }
   if (rows[rows.length - 1].i === best) throw new ReadError("no-rows");

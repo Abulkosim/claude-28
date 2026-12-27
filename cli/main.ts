@@ -12,8 +12,8 @@ import {
 } from "../src/engine/ingest/index";
 import { SAMPLE } from "../src/engine/synth";
 import { DEFAULT_FLOOR, DEFAULT_PARAMS } from "../src/engine/types";
-import type { AuditParams, ColumnMapping, Doubt, FloorParams } from "../src/engine/types";
-import { doubtLine, report } from "./report";
+import type { AuditParams, ColumnMapping, Doubt, FloorParams, TourOptions, TripRule } from "../src/engine/types";
+import { doubtLine, report, tripLines } from "./report";
 
 const HELP = `qadam: count the steps a warehouse shift walked for nothing
 
@@ -25,6 +25,9 @@ Options for audit
   --anyway             count even when the reading looks wrong
   --json               print everything as JSON instead of a summary
   --out <file>         write the JSON to a file as well
+  --trips <rule>       what makes a trip (default auto): trip-column, trip-column-pauses,
+                       orders, orders-chained or pauses
+  --pause <min>        the pause that ends a trip, for the two rules with pauses
   --door <where>       left, middle, right or an aisle number from 0 (default left)
   --bay <m>            metres one bay takes along the aisle (default ${DEFAULT_FLOOR.bayLength})
   --pitch <m>          metres between aisle centre lines (default ${DEFAULT_FLOOR.aislePitch})
@@ -73,6 +76,16 @@ function num(opt: Record<string, string | true>, key: string, fallback: number):
   return n;
 }
 
+const RULES: (TripRule | "auto")[] = ["auto", "trip-column", "trip-column-pauses", "orders", "orders-chained", "pauses"];
+
+function tourOptions(opt: Record<string, string | true>): TourOptions {
+  const rule = opt.trips === undefined ? "auto" : RULES.find((r) => r === opt.trips);
+  if (!rule) fail(`--trips needs one of: ${RULES.join(", ")}.`);
+  const pause = opt.pause === undefined ? undefined : num(opt, "pause", 0);
+  if (pause !== undefined && pause <= 0) fail("--pause needs a number of minutes above 0.");
+  return { rule, gapMin: pause };
+}
+
 const READ_ERRORS: Record<string, string> = {
   empty: "This file is empty.",
   pdf: "This is a PDF. Export the pick log as CSV or Excel.",
@@ -107,7 +120,7 @@ if (cmd === "sample") {
 }
 
 /** The header behind each role. A location in several columns has their names joined. */
-function columnNames(headers: string[], { locParts, ...roles }: ColumnMapping): Record<string, string | null> {
+function columnNames(headers: string[], { locParts, rows: _, ...roles }: ColumnMapping): Record<string, string | null> {
   const names = Object.fromEntries(Object.entries(roles).map(([role, c]) => [role, c === null ? null : headers[c]]));
   return locParts ? { ...names, loc: locParts.map((c) => headers[c]).join(" + ") } : names;
 }
@@ -169,7 +182,11 @@ try {
     maxSwaps: num(opt, "swaps", DEFAULT_PARAMS.maxSwaps),
   };
 
-  const prep = prepare(table, guess.mapping, pattern, floorParams);
+  const tours = tourOptions(opt);
+  const prep = prepare(table, guess.mapping, pattern, floorParams, tours);
+  if (tours.rule !== "auto" && !prep.trips.choices.some((c) => c.rule === tours.rule)) {
+    fail(`This log can't be cut by "${tours.rule}". It can by: ${prep.trips.choices.map((c) => c.rule).join(", ")}.`);
+  }
   if (prep.picks.length === 0) fail("No pick could be placed on a floor. Check the location column.", 2);
   const stops = prep.doubts.filter((d) => d.level === "stop");
   if (stops.length > 0 && !opt.anyway) {
@@ -178,6 +195,7 @@ try {
         `Not counted: this reading of ${basename(file)} looks wrong.`,
         ...prep.doubts.map((d) => `  ${doubtLine(d)}`),
         "",
+        ...tripLines(prep.trips),
         `Read as: ${readAs(table.headers, guess.mapping)}.`,
         "To count it all the same, add --anyway.",
       ].join("\n"),
@@ -199,10 +217,11 @@ try {
     reading: {
       format: table.meta,
       columns: columnNames(table.headers, guess.mapping),
-      location: { roles: pattern.roles, fit: pattern.fit, examples: pattern.examples.slice(0, 3) },
+      location: { roles: pattern.roles, fit: pattern.fit, rowFit: pattern.rowFit, examples: pattern.examples.slice(0, 3) },
       timeFormat: prep.timeFormat,
       issues: prep.issues,
       doubts,
+      trips: prep.trips,
       unknownLocations: prep.floor.unknown.slice(0, 20),
     },
     floor: {
@@ -210,6 +229,9 @@ try {
       aisleNames: prep.floor.aisleNames,
       bays: prep.floor.bays,
       bayLength: floorParams.bayLength,
+      paired: floorParams.pairedRacks,
+      oddEven: floorParams.oddEvenFacing,
+      crossEvery: floorParams.crossEvery,
       door: typeof floorParams.depot === "number" ? `aisle ${prep.floor.aisleNames[floorParams.depot] ?? floorParams.depot}` : floorParams.depot === "middle" ? "the middle" : `the ${floorParams.depot} end`,
     },
     result,

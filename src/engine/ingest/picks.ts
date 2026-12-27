@@ -1,6 +1,7 @@
 import type { ColumnMapping, Issue, Pick, PicksBuild, Role, Table } from "../types";
 import { parseQuantities } from "./quantity";
 import { idColumn } from "./ids";
+import { keeper } from "./rows";
 import { clockReader, TimeReader } from "./time";
 import { newestFirst } from "./tours";
 
@@ -37,19 +38,20 @@ const partsOf = (m: ColumnMapping): number[] | null => (m.loc === null && m.locP
 
 /**
  * The location text of every row, "" where there is none: one column, or
- * several joined with "-". This is what `guessLocationPattern` should see.
+ * several joined with "-". Rows that are not picks give "" too. This is what `guessLocationPattern` should see.
  */
 export function locationValues(table: Table, mapping: ColumnMapping): string[] {
   const parts = partsOf(mapping);
-  if (parts) return table.rows.map((r) => joinParts(r, parts));
+  const kept = keeper(mapping);
+  if (parts) return table.rows.map((r) => (kept(r) ? joinParts(r, parts) : ""));
   const c = mapping.loc;
-  return table.rows.map((r) => (c === null ? "" : (r[c] ?? "").trim()));
+  return table.rows.map((r) => (c === null || !kept(r) ? "" : (r[c] ?? "").trim()));
 }
 
 /**
  * Rows to picks. A row without a location or with a time that can't be read
- * is left out and counted. So is a row with a negative quantity: that is a
- * return. A quantity that can't be read counts as 1.
+ * is left out and counted. So is a row with a negative quantity, a return,
+ * unless most of them are negative. A quantity that can't be read counts as 1.
  */
 export function buildPicks(table: Table, mapping: ColumnMapping): PicksBuild {
   const issues = new Issues();
@@ -62,7 +64,7 @@ export function buildPicks(table: Table, mapping: ColumnMapping): PicksBuild {
 
   const locations = locationValues(table, mapping);
   const locCols = partsOf(mapping) ?? (mapping.loc === null ? [] : [mapping.loc]);
-  const { locParts: _, ...roles } = mapping;
+  const { locParts: _, rows: filter, ...roles } = mapping;
   const used = [...new Set([...Object.values(roles).filter((c): c is number => c !== null), ...locCols])];
   const names = new Set(used.map((c) => headers[c]).filter(Boolean));
   for (const name of names) {
@@ -84,6 +86,17 @@ export function buildPicks(table: Table, mapping: ColumnMapping): PicksBuild {
   const anyClock = (!!time && time.withTime > 0 && !time.midnightOnly) || dateHasClock;
   const qty = column("qty");
   const quantities = qty && parseQuantities(qty);
+  const kept = keeper(mapping);
+  const left = { filtered: 0, returns: { count: 0, example: "" }, stray: { count: 0, example: "" }, flipped: 0 };
+  if (quantities) {
+    // A few below zero are returns. When most are, the file counts what leaves the shelf.
+    const counted = quantities.filter((_, i) => kept(rows[i]));
+    const below = counted.filter((q) => q < 0).length;
+    if (below > counted.filter((q) => q > 0).length) {
+      left.flipped = below;
+      quantities.forEach((q, i) => (quantities[i] = Math.abs(q)));
+    }
+  }
 
   const picks: Pick[] = [];
   const lastTod = new Map<string, { tod: number; day: number }>();
@@ -94,6 +107,10 @@ export function buildPicks(table: Table, mapping: ColumnMapping): PicksBuild {
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     if (!r.some((c) => c.trim() !== "")) continue;
+    if (!kept(r)) {
+      left.filtered++;
+      continue;
+    }
     const row = firstRow + i;
     if (r.length <= lastUsed) issues.add("short-row", row, r.join(table.meta.delimiter ?? " "));
     const loc = locations[i];
@@ -101,7 +118,11 @@ export function buildPicks(table: Table, mapping: ColumnMapping): PicksBuild {
       if (locCols.length && r.length > Math.min(...locCols)) issues.add("empty-location", row, r.filter((c) => c.trim()).join(" "));
       continue;
     }
-    if (quantities && quantities[i] < 0) continue;
+    if (quantities && quantities[i] < 0) {
+      left.returns.count++;
+      left.returns.example ||= qty![i];
+      continue;
+    }
     const picker = pickers?.[i] ?? "";
 
     let t = picks.length * 1000;
@@ -146,6 +167,7 @@ export function buildPicks(table: Table, mapping: ColumnMapping): PicksBuild {
     }
     picks.push({ row, t, picker, order: orders?.[i] ?? "", tour: tours?.[i] ?? "", loc, sku: col(r, "sku"), qty: q });
   }
+  if (time || date) dropStray(picks, left.stray, (p) => new Date(p.t).toISOString().slice(0, 10));
   if (lowestDay < 0) for (const p of picks) p.t -= lowestDay;
 
   if (!anyClock && (time || date) && newestFirst(picks.map((p) => ({ row: p.row, t: Math.floor(p.t / DAY) })))) {
@@ -158,7 +180,29 @@ export function buildPicks(table: Table, mapping: ColumnMapping): PicksBuild {
   if (anyClock) carryOverMidnight(picks);
 
   const dated = timeHasDate || !date ? time : date;
-  return { picks, issues: issues.list(), timeFormat: dated?.label ?? null, clock: anyClock };
+  return { picks, issues: issues.list(), timeFormat: dated?.label ?? null, clock: anyClock, left };
+}
+
+const FAR = 30 * DAY;
+
+/** Takes out the few rows dated more than a month from every other pick. One of them would make a shift last ten years. */
+function dropStray(picks: Pick[], stray: { count: number; example: string }, say: (p: Pick) => string): void {
+  if (picks.length < 20) return;
+  const byTime = [...picks].sort((a, b) => a.t - b.t);
+  const most = Math.max(1, Math.floor(picks.length * 0.01));
+  const out = new Set<Pick>();
+  for (let i = 0; i < byTime.length; ) {
+    let j = i + 1;
+    while (j < byTime.length && byTime[j].t - byTime[j - 1].t <= FAR) j++;
+    if (j - i <= most) for (; i < j; i++) out.add(byTime[i]);
+    i = j;
+  }
+  if (!out.size || out.size > most) return;
+  stray.count = out.size;
+  stray.example = say(picks.find((p) => out.has(p))!);
+  let n = 0;
+  for (const p of picks) if (!out.has(p)) picks[n++] = p;
+  picks.length = n;
 }
 
 /**

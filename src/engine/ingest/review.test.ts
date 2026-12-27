@@ -22,11 +22,12 @@ interface Line {
 
 const WHO = ["Aziz Umarov", "Timur Saidov", "Dilnoza Karimova", "Lea Martin", "Marco Rossi"];
 
-/** Five people, 12 aisles of 30 bays and 4 levels, one order after another. */
-function shift({ start = Date.UTC(2026, 9, 13, 6), orders = 100, gap = 25, seed = 7 } = {}): Line[] {
+/** Five people, 12 aisles of 30 bays and 4 levels, one order after another. With `cart`, they go to the door only after so many orders. */
+function shift({ start = Date.UTC(2026, 9, 13, 6), orders = 100, gap = 25, seed = 7, cart = 1 } = {}): Line[] {
   let x = seed;
   const rnd = (n: number) => ((x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff) >>> 8) % n;
   const free = WHO.map((_, i) => start + i * 7000);
+  const done = WHO.map(() => 0);
   const out: Line[] = [];
   for (let o = 0; o < orders; o++) {
     const w = free.indexOf(Math.min(...free));
@@ -37,7 +38,7 @@ function shift({ start = Date.UTC(2026, 9, 13, 6), orders = 100, gap = 25, seed 
       const [a, b, l] = [Math.floor(at / 120), Math.floor((at % 120) / 4) + 1, (at % 4) + 1];
       out.push({ t: new Date(free[w]), who: WHO[w], order: 48210 + o, a, b, l, sku: `SKU-${10000 + at * 7}`, qty: 1 + rnd(6) });
     }
-    free[w] += 90_000;
+    if (++done[w] % cart === 0) free[w] += 90_000;
   }
   return out.sort((p, q) => +p.t - +q.t);
 }
@@ -150,12 +151,13 @@ describe("3. what is and isn't a trip", () => {
   it("a cart of three orders is still a trip", () => {
     const carts = new Map<string, number>();
     const cartOf = new Map<number, string>();
-    for (const r of SHIFT) if (!cartOf.has(r.order)) {
+    const lines = shift({ cart: 3 });
+    for (const r of lines) if (!cartOf.has(r.order)) {
       const n = carts.get(r.who) ?? 0;
       carts.set(r.who, n + 1);
       cartOf.set(r.order, `${WHO.indexOf(r.who)}${Math.floor(n / 3)}`);
     }
-    const got = open(csv(extra("Cart", (r) => `C${cartOf.get(r.order)}`)));
+    const got = open(csv(extra("Cart", (r) => `C${cartOf.get(r.order)}`), lines));
     expect(got.mapping.tour).toBe(2);
     expect(got.tours.length).toBeLessThan(45);
     expect(got.kinds).toEqual([]);
@@ -189,7 +191,7 @@ describe("4. a slow picker is still on the same order", () => {
 });
 
 describe("5. orders picked in turns", () => {
-  const turns = SHIFT.slice(0, 200).map((r, i) => ({ ...r, who: WHO[i % 2], order: 500 + (Math.floor(i / 20) * 2 + (Math.floor(i / 2) % 2)) * 2 + (i % 2) }));
+  const turns = SHIFT.slice(0, 200).map((r, i) => ({ ...r, t: new Date(+SHIFT[0].t + i * 30_000 + Math.floor(i / 20) * 180_000), who: WHO[i % 2], order: 500 + (Math.floor(i / 20) * 2 + (Math.floor(i / 2) % 2)) * 2 + (i % 2) }));
 
   it("one picker's A, B, A, B is one walk, and it says so", () => {
     const got = open(csv(STD, turns));
@@ -514,12 +516,15 @@ describe("other doubts", () => {
   it("no time, no trips, one endless trip", () => {
     expect(stops(without("Pick time"))).toEqual(["no-time"]);
     expect(open(csv(without("Pick time"))).noClock).toBe(true);
-    expect(stops(without("Picker", "Order"))).toEqual(["no-trip-column", "giant-trips"]);
+    expect(stops(without("Picker", "Order"))).toEqual(["no-trip-column", "giant-trips", "too-far-for-the-clock"]);
     expect(stops(without("Order"), shift({ orders: 400 }).map((r) => ({ ...r, who: "Aziz" })))).toContain("giant-trips");
   });
 
   it("every pick its own trip", () => {
-    expect(stops(but({ Order: (_, i) => `X${i * 13}` }))).toEqual(["one-pick-trips"]);
+    const got = open(csv(but({ Order: (_, i) => `X${i * 13}` })));
+    // The clock shows that nobody went to the door between two of them.
+    expect(got.doubts).toMatchObject([{ kind: "two-readings", level: "warn", m: SHIFT.length, values: ["orders-chained", "orders"] }]);
+    expect(got.tours.length).toBeLessThan(120);
   });
 
   it("a whole order confirmed at one moment", () => {
@@ -533,7 +538,7 @@ describe("other doubts", () => {
 
   it("a status with several values, but not a status that is always the same", () => {
     const kinds = (f: (i: number) => string) => open(csv([...STD, ["Status", (_, i) => f(i)]])).doubts;
-    expect(kinds((i) => (i % 9 ? "Picked" : "Cancelled"))).toEqual([{ kind: "mixed-rows", level: "warn", n: 2, example: "Status" }]);
+    expect(kinds((i) => (i % 9 ? "Class 1" : "Class 2"))).toEqual([{ kind: "mixed-rows", level: "warn", n: 2, example: "Status" }]);
     expect(kinds(() => "Picked")).toEqual([]);
   });
 

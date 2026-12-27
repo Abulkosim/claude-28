@@ -130,11 +130,19 @@ export interface AuditInput {
   noClock?: boolean;
 }
 
+/**
+ * A fixed order for every pick list. "aisle-bay": aisle by aisle, front to back.
+ * "serpentine": aisle by aisle from the door's side, up one and down the next.
+ */
+export type SortRule = "aisle-bay" | "serpentine";
+
 export interface TourResult {
   /** Metres, visiting the picks in the recorded order. The real walk was at least this. */
   walked: number;
   /** Metres with the plain S-shape rule. */
   sShape: number;
+  /** Metres with the picks sorted by metres.sortRule. Can be more than `walked`. */
+  sorted: number;
   /** Metres with the best order found. */
   best: number;
   /** Visiting order for `best`: a permutation of positions in tour.picks, without those of dropped picks. */
@@ -183,9 +191,10 @@ export interface AuditResult {
     skus: number;
     locations: number;
     /**
-     * Working days. The log is cut where nobody picks for 4 hours or more, and each
-     * stretch counts as one day, or as one for every 24 hours begun. A night shift
-     * is 1, four day shifts are 4, four days around the clock are 4. 1 with noClock.
+     * Working days. The log is cut where nobody picks for 4 hours or more. A stretch
+     * of up to 24 hours belongs to the date of its middle, and stretches with the same
+     * date are one day. A longer one counts its length in days, rounded. A night shift
+     * is 1, a split day is 1, four days around the clock are 4. 1 with noClock.
      */
     days: number;
     /** Picks left out: the time is not a number, or the location has no place on the floor. */
@@ -197,7 +206,14 @@ export interface AuditResult {
   metres: {
     /** As recorded. */
     walked: number;
+    /** Same tours, S-shape walk. It adapts to the aisles of each trip, so no fixed sort of the pick list gives it: see `sorted`. */
     sShape: number;
+    /**
+     * Same tours, every pick list sorted by one fixed key: the better of the two in
+     * SortRule over the whole log. More than `walked` when sorting would not help.
+     */
+    sorted: number;
+    sortRule: SortRule;
     /** Same tours, best order. walked - best is the headline waste. */
     best: number;
     /** Orders re-batched onto carts, best order. */
@@ -230,6 +246,8 @@ export interface AuditResult {
     stops: Record<string, Stop>;
     /** False when a trip touched by a swap could not be proven, so the gains are estimates. Only with 5 blocks or more. */
     exact: boolean;
+    /** True when the search ran out of its work budget with fewer than maxSwaps found: there may be more worthwhile swaps than these. */
+    cut: boolean;
   };
   pickers: PickerResult[];
   /** The settings these numbers were counted with, after replacing any that were not numbers. */
@@ -270,7 +288,7 @@ export interface Table {
     sheet?: string;
     /** For xlsx: every sheet in the workbook, in order. */
     sheets?: SheetInfo[];
-    /** 0-based index of the header line in the file. */
+    /** 0-based index of the header line in the file. -1 when there is none: the columns are then called "Column 1" and so on. */
     headerRow: number;
     totalRows: number;
   };
@@ -286,7 +304,26 @@ export type Role = "time" | "date" | "picker" | "order" | "tour" | "loc" | "sku"
  * `loc` is the parts joined with "-", and the location pattern is read from
  * the joined text like any other code.
  */
-export type ColumnMapping = Record<Role, number | null> & { locParts?: number[] };
+export type ColumnMapping = Record<Role, number | null> & {
+  locParts?: number[];
+  /** Which rows are picks, for a log that also has put-aways or cancelled lines. Missing or null: all of them. */
+  rows?: RowFilter | null;
+};
+
+export interface RowFilter {
+  /** The column that says what kind of row it is. */
+  col: number;
+  /** The values of the rows to count, trimmed, as written. "" is a blank cell. */
+  keep: string[];
+}
+
+/** A column that says what kind of row each one is, for the person to choose from. */
+export interface RowKinds {
+  col: number;
+  header: string;
+  /** Most common first. `pick`: the word names a pick. */
+  values: { value: string; count: number; pick: boolean }[];
+}
 
 export interface ColumnGuess {
   mapping: ColumnMapping;
@@ -309,6 +346,8 @@ export interface LocationPattern {
   roles: TokenRole[];
   /** Share of codes this pattern fits, 0..1. */
   fit: number;
+  /** Share of rows with a location that this pattern fits, 0..1. One bad code can be on many rows. */
+  rowFit?: number;
   /** A few codes and how they were cut, to show the person. */
   examples: { code: string; tokens: string[] }[];
 }
@@ -375,11 +414,59 @@ export interface PicksBuild {
   timeFormat: string | null;
   /** False when the file gives no time of day: `t` then only keeps the order of the rows. */
   clock?: boolean;
+  /** Rows left out on purpose. They are not in `issues`. */
+  left?: {
+    /** Rows that `mapping.rows` leaves out. */
+    filtered: number;
+    returns: { count: number; example: string };
+    /** Dated a month or more away from everything else. */
+    stray: { count: number; example: string };
+    /** Quantities below zero that were counted, because most of them are. */
+    flipped: number;
+  };
+}
+
+/**
+ * What makes a trip.
+ *   trip-column         each value of the trip column, for each picker
+ *   trip-column-pauses  the same, and a new trip after a stop long enough to go
+ *                       to the door and unload, or after a pause of `gapMin`:
+ *                       for a trolley or a wave that keeps one number all day
+ *   orders              each order is its own trip
+ *   orders-chained      orders of one picker are one trip when they were picked
+ *                       in turns, or too close together to go to the door between them
+ *   pauses              a new trip after a pause of `gapMin`
+ * A row without the id falls to the next rule by itself.
+ */
+export type TripRule = "trip-column" | "trip-column-pauses" | "orders" | "orders-chained" | "pauses";
+
+/** What the trips look like, for a person to check before anything else. */
+export interface TripSummary {
+  /** The rule that was used. */
+  rule: TripRule;
+  /** True when it was our guess and not the person's choice. */
+  auto: boolean;
+  /** The pause that ended a trip, minutes. Null when the rule has none. */
+  gapMin: number | null;
+  trips: number;
+  /** Medians over the trips. Minutes from the first pick to the last, null without a time of day. Orders is 0 without order numbers. */
+  picksPerTrip: number;
+  minutesPerTrip: number | null;
+  ordersPerTrip: number;
+  /** Share of the picks, 0..1, in trips longer than two hours or 300 picks. */
+  outside: number;
+  /** Every rule this log can be read by, with the trips it gives. */
+  choices: { rule: TripRule; trips: number }[];
 }
 
 export interface TourOptions {
-  /** With no tour or order column, a new tour starts after a gap this long. Minutes. */
-  gapMin: number;
+  /**
+   * A pause that ends a trip, in minutes. For "pauses" (5 when missing) and
+   * "trip-column-pauses" (20 when missing). The other rules don't use it.
+   */
+  gapMin?: number;
+  /** What makes a trip. "auto" when missing. A rule the log has no column for falls back to "auto". */
+  rule?: TripRule | "auto";
   /** False when the times are only row order (see PicksBuild.clock), so gaps mean nothing. */
   clock?: boolean;
 }
@@ -397,13 +484,13 @@ export type DoubtKind =
   | "no-trip-column"
   /** stop. "Half of the {n} trips have {m} picks or more. That is a whole shift, not one walk." */
   | "giant-trips"
-  /** stop. "{n} of {m} trips have one pick. The order or trip column is probably not what it seems." */
+  /** warn. "{n} of {m} trips have one pick. Either the column used for trips is really a line number, or each trip is a single pick and there is no order to improve." */
   | "one-pick-trips"
   /** stop. "In {n} of {m} trips every line has the same time, so the log doesn't show the walking order." */
   | "no-walk-order"
   /** stop. "None of the {n} rows could be placed on a floor." */
   | "nothing-placed"
-  /** stop over 400 m, else warn. "An aisle comes out {n} m long. The bay is probably another part of the code." */
+  /** stop over 400 m, else warn. "An aisle comes out {n} m long. Check the bay length. If it is right, the bay may be another part of the code." */
   | "deep-floor"
   /** warn. "Only {n} of {m} bay positions are ever used. The bay is probably another part of the code." */
   | "sparse-bays"
@@ -429,8 +516,43 @@ export type DoubtKind =
   | "not-first-sheet"
   /** warn. "{n} trips carry several orders that were picked in turns. We counted them as one walk." */
   | "orders-merged"
-  /** warn. "The column {example} is not used for trips: its numbers change on every row, or several people share them." */
+  /**
+   * warn. "The column {example} is not used for trips: ..." and then by `reason`:
+   * "per-row": "its value changes on every row."
+   * "shared": "several people have the same value at once."
+   * "splits-orders": "its value changes inside most orders."
+   */
   | "trip-column-ignored"
+  /**
+   * warn. The log can be read two ways. `values` is [rule used, other rule], n and m the trips each gives.
+   * orders-chained, orders: "Orders seem to be picked one after another on one cart: {n} trips. If each order was its own trip, there are {m}."
+   * trip-column-pauses, trip-column: "The numbers in the trip column seem to be used again: with a new trip after each long stop there are {n}. Without, {m}."
+   * trip-column, trip-column-pauses: "Each value of the trip column was counted as one trip: {n}. If a new trip starts after each long stop, there are {m}."
+   */
+  | "two-readings"
+  /** stop when half of the orders have one pick, else warn. "There is no picker column, so {n} orders were counted as {n} trips. If several orders share a cart, the walk is much shorter." */
+  | "no-picker-column"
+  /**
+   * stop over 40%, else warn. "{n} of {m} moves inside trips are faster than a person can walk. The times were not all recorded at the shelf,
+   * so the order of the scans is not always the order of the walk, and the waste may be overstated."
+   */
+  | "scanned-later"
+  /** warn. "The same locations come up under several values of the column {example}. If they are different shelves, add that column to the location." */
+  | "zone-left-out"
+  /** stop. "Half of the {n} trips last {m} hours or more. That is a whole shift, not one walk." */
+  | "long-trips"
+  /** stop over 2 m/s, else warn. "The log has {n} km of walking in {m} hours. Nobody walks that fast. The bay length or the aisle spacing is probably too large." */
+  | "too-far-for-the-clock"
+  /** warn. "{n} rows are dated far from the rest, such as {example}. They were left out." */
+  | "stray-dates"
+  /** warn. "{n} of {m} quantities are below zero, as in stock movements. They were counted as picks." */
+  | "negative-quantities"
+  /** warn. "Only rows with {values} in the column {example} were counted. {n} of {m} rows were left out." */
+  | "rows-filtered"
+  /** warn. "The codes start with {n} floors or buildings: {values}. Their aisles were laid side by side." */
+  | "several-floors"
+  /** warn. "The file has no column names. We went by what is in the columns." */
+  | "no-header"
   /** warn. "Dates come in two styles: {n} rows with the day first, {m} with the month first." */
   | "mixed-dates"
   /** warn. "{n} rows have a negative quantity, such as {example}. They are returns, so they were left out." */
@@ -446,4 +568,8 @@ export interface Doubt {
   n?: number;
   m?: number;
   example?: string;
+  /** For "rows-filtered" and "several-floors". */
+  values?: string[];
+  /** For "trip-column-ignored". */
+  reason?: "per-row" | "shared" | "splits-orders";
 }

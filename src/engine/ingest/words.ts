@@ -51,8 +51,11 @@ export const isOther = (header: string): boolean => OTHER.test(normHeader(header
 
 const KINDS =
   /(?:^| )(?:status|state|type|operation|operation type|movement|movement type|transaction|transaction type|trans type|trntyp|task type|activity|action|result|статус|тип|операция|тип операции|вид операции|движение|состояние|holati|amal|amal turi|turi|stan|operacja|stato|operazione|estado|operacion|movimiento|statut|mouvement|durum|islem|hareket|vorgang|bewegungsart)(?: |$)|状态|操作类型|类型|状態|作業種別/u;
+/** True when the column says how far a line has got, and not what was done with it. */
+export const isStatus = (header: string): boolean => /(?:^| )(?:status|state|result|статус|состояние|holati|stan|stato|estado|statut|durum)(?: |$)|状态|状態/u.test(normHeader(header));
+
 /** True for a column that says what kind of row it is: picks, put-aways, cancelled lines. */
-export const isRowKind = (header: string): boolean => KINDS.test(normHeader(header)) && !/(?:^| )(?:order|customer|client|заказа|клиента|unit|location|bin)(?: |$)/u.test(normHeader(header));
+export const isRowKind = (header: string): boolean => KINDS.test(normHeader(header)) && !/(?:^| )(?:order|pick type|picking type|customer|client|заказа|клиента|unit|location|bin)(?: |$)/u.test(normHeader(header));
 
 const CJK = /[\u3040-\u30ff\u3400-\u9fff]/;
 

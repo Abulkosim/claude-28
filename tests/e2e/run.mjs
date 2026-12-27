@@ -40,7 +40,7 @@ function cli(file, flags = []) {
     maxBuffer: 1 << 28,
   });
   const { result } = JSON.parse(out.toString());
-  return { walked: result.metres.walked, best: result.metres.best, tours: result.counts.tours };
+  return { walked: result.metres.walked, best: result.metres.best, tours: result.counts.tours, metres: result.metres };
 }
 const km = (m) => (m / 1000).toFixed(1);
 
@@ -103,6 +103,20 @@ async function main() {
   check("sample: walked matches the command line", h.includes(km(sample.walked)), `${h} vs ${km(sample.walked)}`);
   check("sample: wasted matches the command line", h.includes(km(sample.walked - sample.best)), `${h} vs ${km(sample.walked - sample.best)}`);
   check("sample: the floor is drawn", (await page.locator("canvas").count()) > 0);
+  // Each way to walk less is what that way adds, and the page shows the command line's five numbers.
+  {
+    const m = sample.metres;
+    const text = (await page.locator("body").innerText()).replace(/\s+/g, " ");
+    for (const [name, saved] of [
+      ["a fixed sort", m.walked - m.sorted],
+      ["the shortest order", m.walked - m.best],
+      ["carts, on top of the shortest order", m.best - m.batched],
+      ["swaps, on top of the shortest order", m.best - m.slotted],
+      ["all together", m.walked - m.combined],
+    ]) {
+      check(`sample: ${name} saves what the command line says`, text.includes(`\u2212${km(saved)}`), `\u2212${km(saved)} km not on the page`);
+    }
+  }
   if (shots) {
     mkdirSync(join(root, "docs"), { recursive: true });
     await page.waitForTimeout(600);
@@ -142,7 +156,9 @@ async function main() {
   await page.getByRole("menuitemradio", { name: "English" }).or(page.getByRole("menuitem", { name: "English" })).first().click();
 
   // 5. Every fixture, read with its defaults, gives the command line's numbers.
-  for (const name of ["split-columns.csv", "sklad-smena.csv", "wave-export.xlsx", "already-good.csv"]) {
+  // The last three are the trip cases that used to go wrong: orders chained on a cart with no cart
+  // column, a cart number kept all week, and a transaction log where only some rows are picks.
+  for (const name of ["split-columns.csv", "sklad-smena.csv", "wave-export.xlsx", "already-good.csv", "carts-no-column.csv", "cart-reused.csv", "transactions.csv"]) {
     await open(name);
     await onCheck();
     if (shots && name === "sklad-smena.csv") await page.screenshot({ path: join(root, "docs", "check.png") });
@@ -150,6 +166,9 @@ async function main() {
     h = await verdict();
     const want = cli(join(fixtures, name));
     check(`${name}: walked matches the command line`, h.includes(km(want.walked)), `${h} vs ${km(want.walked)} km`);
+    const wasted = want.walked - want.best;
+    const shown = wasted >= 1000 ? `${km(wasted)}km` : `${Math.round(wasted)}m`;
+    if (wasted >= 100) check(`${name}: wasted matches the command line`, h.replace(/\s/g, "").includes(shown), `${h} vs ${shown}`);
   }
 
   // 6. Files that are not logs get a plain answer.

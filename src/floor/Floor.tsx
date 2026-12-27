@@ -11,6 +11,8 @@ import type { Mark } from "./marks";
 export interface FloorLabels {
   door: string;
   aisle: string;
+  /** An aisle with its name, for languages where the name comes first. Default: `aisle` then the name. */
+  aisleNamed?: (name: string) => string;
   timesWalked: (n: number) => string;
   /**
    * Hover read-out for an aisle the best order enters fewer times: how often it
@@ -342,9 +344,7 @@ export function Floor(props: FloorProps) {
         : labels.timesWalked(shift.aisleTraffic[view][a]);
     return (
       <>
-        <span style={{ fontWeight: 600 }}>
-          {labels.aisle} {name}
-        </span>
+        <span style={{ fontWeight: 600 }}>{labels.aisleNamed ? labels.aisleNamed(name) : `${labels.aisle} ${name}`}</span>
         {!replaying && <>, {times()}</>}
       </>
     );

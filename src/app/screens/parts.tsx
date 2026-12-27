@@ -147,6 +147,7 @@ export function useFloorLabels(crossAisles = 2): FloorLabels {
     return {
       door: t.floor.door,
       aisle: t.floor.aisle,
+      aisleNamed: t.floor.aisleNamed,
       timesWalked: t.floor.walkedTimes,
       aisleMetres: (name, walked, extra) => metres(t.floor.aisleNamed(name), walked, extra),
       crossMetres: (i, walked, extra) => metres(crossName(t, i, crossAisles), walked, extra),

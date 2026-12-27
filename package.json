@@ -16,7 +16,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "node tests/e2e/run.mjs",
-    "cli": "tsx cli/qadam.ts",
+    "cli": "node cli/qadam.mjs",
     "verify": "npm run typecheck && npm run test && npm run build && npm run e2e"
   },
   "dependencies": {

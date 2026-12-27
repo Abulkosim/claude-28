@@ -8,11 +8,12 @@ import {
   locationValues,
   prepare,
   readTable,
+  resultDoubts,
 } from "../src/engine/ingest/index";
-import { SAMPLE, synthCsv } from "../src/engine/synth";
+import { SAMPLE } from "../src/engine/synth";
 import { DEFAULT_FLOOR, DEFAULT_PARAMS } from "../src/engine/types";
-import type { AuditParams, FloorParams } from "../src/engine/types";
-import { report } from "./report";
+import type { AuditParams, ColumnMapping, Doubt, FloorParams } from "../src/engine/types";
+import { doubtLine, report } from "./report";
 
 const HELP = `qadam: count the steps a warehouse shift walked for nothing
 
@@ -20,6 +21,8 @@ const HELP = `qadam: count the steps a warehouse shift walked for nothing
   qadam sample [--seed N]                       print the made-up sample log as CSV
 
 Options for audit
+  --sheet <name>       read this sheet of a workbook
+  --anyway             count even when the reading looks wrong
   --json               print everything as JSON instead of a summary
   --out <file>         write the JSON to a file as well
   --door <where>       left, middle, right or an aisle number from 0 (default left)
@@ -34,12 +37,16 @@ Options for audit
   --speed <m/s>        walking speed for hours (default 1.2)
   --cost <per hour>    cost of an hour, to show money
 
+Exit codes: 0 counted, 1 couldn't read the file, 2 the reading needs a look first.
 Nothing is sent anywhere. The file is read on this machine.`;
 
-function fail(msg: string): never {
+function fail(msg: string, code = 1): never {
   console.error(msg);
-  process.exit(1);
+  process.exit(code);
 }
+
+/** Options that stand alone. The word after them is something else. */
+const FLAGS = new Set(["json", "anyway", "odd-even", "paired", "help"]);
 
 function parseArgs(argv: string[]) {
   const pos: string[] = [];
@@ -49,7 +56,7 @@ function parseArgs(argv: string[]) {
     if (a.startsWith("--")) {
       const key = a.slice(2);
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith("--")) {
+      if (!FLAGS.has(key) && next !== undefined && !next.startsWith("--")) {
         opt[key] = next;
         i++;
       } else opt[key] = true;
@@ -92,11 +99,24 @@ if (!cmd || opt.help || cmd === "help") {
 
 if (cmd === "sample") {
   // No process.exit here: on a pipe it can cut the output short before it is flushed.
-  process.stdout.write(opt.seed !== undefined ? synthCsv({ seed: num(opt, "seed", 1) }) : SAMPLE.csv());
+  process.stdout.write(SAMPLE.csv(opt.seed !== undefined ? num(opt, "seed", 1) : undefined));
 } else if (cmd === "audit") {
   runAudit();
 } else {
   fail(`Unknown command "${cmd}".\n\n${HELP}`);
+}
+
+/** The header behind each role. A location in several columns has their names joined. */
+function columnNames(headers: string[], { locParts, ...roles }: ColumnMapping): Record<string, string | null> {
+  const names = Object.fromEntries(Object.entries(roles).map(([role, c]) => [role, c === null ? null : headers[c]]));
+  return locParts ? { ...names, loc: locParts.map((c) => headers[c]).join(" + ") } : names;
+}
+
+function readAs(headers: string[], mapping: ColumnMapping): string {
+  return Object.entries(columnNames(headers, mapping))
+    .filter(([, name]) => name !== null)
+    .map(([role, name]) => `${role}=${name}`)
+    .join(", ");
 }
 
 function runAudit(): void {
@@ -111,11 +131,20 @@ try {
 }
 
 try {
-  const table = readTable(bytes, basename(file));
+  if (opt.sheet === true) fail("--sheet needs a name.");
+  const table = readTable(bytes, basename(file), { sheet: opt.sheet });
+  const sheets = table.meta.sheets ?? [];
+  if (opt.sheet !== undefined && !sheets.some((s) => s.read && s.name === opt.sheet)) {
+    fail(sheets.length ? `There is no sheet called ${opt.sheet}. Sheets: ${sheets.map((s) => s.name).join(", ")}` : "--sheet is for Excel workbooks.");
+  }
   const guess = guessColumns(table);
   const split = (guess.mapping.locParts?.length ?? 0) >= 2;
   if (guess.mapping.loc === null && !split) {
     fail(`Couldn't tell which column holds the location. Columns: ${table.headers.join(", ")}`);
+  }
+  // Without times there is no order of picking, and nothing to count.
+  if (guess.mapping.time === null && guess.mapping.date === null) {
+    fail(`Couldn't tell which column holds the time of the pick. Columns: ${table.headers.join(", ")}`, 2);
   }
   const pattern = guessLocationPattern(locationValues(table, guess.mapping));
 
@@ -141,35 +170,48 @@ try {
   };
 
   const prep = prepare(table, guess.mapping, pattern, floorParams);
-  if (prep.picks.length === 0) fail("No pick could be placed on a floor. Check the location column.");
+  if (prep.picks.length === 0) fail("No pick could be placed on a floor. Check the location column.", 2);
+  const stops = prep.doubts.filter((d) => d.level === "stop");
+  if (stops.length > 0 && !opt.anyway) {
+    fail(
+      [
+        `Not counted: this reading of ${basename(file)} looks wrong.`,
+        ...prep.doubts.map((d) => `  ${doubtLine(d)}`),
+        "",
+        `Read as: ${readAs(table.headers, guess.mapping)}.`,
+        "To count it all the same, add --anyway.",
+      ].join("\n"),
+      2,
+    );
+  }
   const result = audit({
     layout: prep.floor.layout,
     stops: prep.floor.stops,
     picks: prep.picks,
     tours: prep.tours,
     params,
+    noClock: prep.noClock,
   });
+  const doubts: Doubt[] = [...prep.doubts, ...resultDoubts(result)];
 
   const full = {
     file: basename(file),
     reading: {
       format: table.meta,
-      columns: Object.fromEntries(
-        (Object.entries(guess.mapping) as [string, number | number[] | null | undefined][]).map(([role, i]) => [
-          role === "locParts" ? "loc" : role,
-          i === null || i === undefined
-            ? null
-            : Array.isArray(i)
-              ? i.map((k) => table.headers[k]).join(" + ")
-              : table.headers[i],
-        ]).filter(([role, v], _, all) => !(role === "loc" && v === null && all.some(([r, x]) => r === "loc" && x !== null))),
-      ),
+      columns: columnNames(table.headers, guess.mapping),
       location: { roles: pattern.roles, fit: pattern.fit, examples: pattern.examples.slice(0, 3) },
       timeFormat: prep.timeFormat,
       issues: prep.issues,
+      doubts,
       unknownLocations: prep.floor.unknown.slice(0, 20),
     },
-    floor: { ...prep.floor.layout, aisleNames: prep.floor.aisleNames, bays: prep.floor.bays },
+    floor: {
+      ...prep.floor.layout,
+      aisleNames: prep.floor.aisleNames,
+      bays: prep.floor.bays,
+      bayLength: floorParams.bayLength,
+      door: typeof floorParams.depot === "number" ? `aisle ${prep.floor.aisleNames[floorParams.depot] ?? floorParams.depot}` : floorParams.depot === "middle" ? "the middle" : `the ${floorParams.depot} end`,
+    },
     result,
   };
 

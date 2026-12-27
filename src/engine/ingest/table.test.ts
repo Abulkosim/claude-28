@@ -268,3 +268,17 @@ describe("xlsx", () => {
     expect(readTable(bytes, "a.xlsx").rows).toEqual([["A-1", "3"]]);
   });
 });
+
+describe("which row is the header", () => {
+  const u8 = (t: string) => new TextEncoder().encode(t);
+  it("a data row that spells two column names by chance does not replace a full header", () => {
+    // Found by the random test: "Ts" is a time column in some systems and "raf" is Turkish for a rack.
+    const t = readTable(u8("name a,name b,name c,name d\nx,y,z,w\n,Ts,raf,\nend,end,end,end\n"), "x.csv");
+    expect(t.headers).toEqual(["name a", "name b", "name c", "name d"]);
+    expect(t.rows.length).toBe(3);
+  });
+  it("a header with two known names under a narrower title row is still found", () => {
+    const t = readTable(u8("Pick history;Site 4;2026\nZeit;Lagerplatz;foo;bar;baz\n2026-10-13 06:00:01;A-01-1;1;2;3\n2026-10-13 06:00:09;A-02-1;1;2;3\n"), "x.csv");
+    expect(t.headers).toEqual(["Zeit", "Lagerplatz", "foo", "bar", "baz"]);
+  });
+});

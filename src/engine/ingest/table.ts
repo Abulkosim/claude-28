@@ -171,10 +171,18 @@ function findHeader(records: string[][]): number {
   // Names we know settle it.
   let best = -1;
   let bestWords = 0;
-  for (const { i, n } of rows.slice(0, 60)) {
+  // A row below the first full-width one needs a third name to take its place: two short cells of
+  // data can spell column names by chance ("Ts", "raf"), three hardly ever do.
+  // That holds when the first row is as wide as the data and is not data itself; a narrower row on top
+  // is a title, and the real header under it may have only two names we know.
+  const first = rows.findIndex((r) => r.n >= Math.ceil(usual * 0.6));
+  const firstIsHeader =
+    first >= 0 && rows[first].n === usual && !looksLikeData(records[rows[first].i], rows.slice(first + 1, first + 4).map((r) => records[r.i]));
+  for (const [k, { i, n }] of rows.slice(0, 60).entries()) {
     if (n < usual * 0.5) continue;
     const words = matchedRoles(records[i]);
-    if (words > bestWords && words >= Math.min(2, usual)) {
+    const need = firstIsHeader && k > first ? Math.min(3, usual) : Math.min(2, usual);
+    if (words > bestWords && words >= need) {
       best = i;
       bestWords = words;
     }

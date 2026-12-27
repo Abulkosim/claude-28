@@ -1,0 +1,238 @@
+@import "tailwindcss";
+@import "@fontsource-variable/roboto-flex/wdth.css";
+
+/*
+ * Uzbek writes oʻ and gʻ with U+02BB. Roboto Flex has the character, but with the
+ * spacing of a stand-alone accent, which leaves a hole in the word. This one-glyph
+ * subset of Roboto Flex (OFL) puts the ‘ shape, at its proper width, on U+02BB.
+ */
+@font-face {
+  font-family: "Qadam Turned Comma";
+  src: url("./app/fonts/turned-comma.woff2") format("woff2-variations");
+  font-weight: 100 1000;
+  font-stretch: 25% 151%;
+  font-display: swap;
+  unicode-range: U+2BB;
+}
+
+@custom-variant night (&:where([data-theme="night"], [data-theme="night"] *));
+
+/* ── Tokens. Day first, night is the same floor with the lights off. ── */
+:root,
+[data-theme="day"] {
+  color-scheme: light;
+  --floor: #e3e4e0;
+  --rack: #c9cbc5;
+  --lift: #f1f2ef;
+  --ink: #14171a;
+  --quiet: #565c61;
+  --rule: rgb(20 23 26 / 0.14);
+  --waste: #c8141e;
+  --tape: #e2b400;
+}
+[data-theme="night"] {
+  color-scheme: dark;
+  --floor: #1a1c1e;
+  --rack: #2a2d30;
+  --lift: #232629;
+  --ink: #eceeea;
+  --quiet: #a2a8ac;
+  --rule: rgb(236 238 234 / 0.16);
+  --waste: #ff5347;
+  --tape: #f2c200;
+}
+/* Before the script has set data-theme, follow the system. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --floor: #1a1c1e;
+    --rack: #2a2d30;
+    --lift: #232629;
+    --ink: #eceeea;
+    --quiet: #a2a8ac;
+    --rule: rgb(236 238 234 / 0.16);
+    --waste: #ff5347;
+    --tape: #f2c200;
+  }
+}
+
+:root {
+  /* Roboto Flex, not Sofia Sans: Sofia has no U+02BB, which Uzbek needs in every other word. */
+  --font-sans: "Qadam Turned Comma", "Roboto Flex Variable", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-condensed: var(--font-sans);
+  --condensed: 60%;
+  --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+@theme inline {
+  --color-*: initial;
+  --color-floor: var(--floor);
+  --color-rack: var(--rack);
+  --color-lift: var(--lift);
+  --color-ink: var(--ink);
+  --color-quiet: var(--quiet);
+  --color-rule: var(--rule);
+  --color-waste: var(--waste);
+  --color-tape: var(--tape);
+  --color-transparent: transparent;
+  --color-current: currentColor;
+
+  --font-sans: var(--font-sans);
+
+  --text-*: initial;
+  --text-xs: 13px;
+  --text-xs--line-height: 18px;
+  --text-sm: 15px;
+  --text-sm--line-height: 21px;
+  --text-base: 17px;
+  --text-base--line-height: 25px;
+  --text-lg: 22px;
+  --text-lg--line-height: 28px;
+  --text-xl: 30px;
+  --text-xl--line-height: 34px;
+  --text-2xl: 44px;
+  --text-2xl--line-height: 46px;
+  --text-3xl: 68px;
+  --text-3xl--line-height: 68px;
+
+  --radius-*: initial;
+  --radius-control: 6px;
+  --radius-inner: 4px;
+}
+
+@layer base {
+  * {
+    border-color: var(--rule);
+  }
+  html {
+    background: var(--floor);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    -webkit-text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased;
+    /* Always there, so short and long screens line up. */
+    overflow-y: scroll;
+  }
+  body {
+    margin: 0;
+    font-size: 17px;
+    line-height: 25px;
+    font-variant-numeric: tabular-nums;
+    min-width: 320px;
+    overflow-x: clip;
+  }
+  /* Radix hides the page scrollbar behind a dialog and pads the body for it. The bar stays here, so nothing has to move. */
+  body[data-scroll-locked] {
+    overflow: visible !important;
+    margin-right: 0 !important;
+  }
+  button,
+  [role="button"],
+  [role="combobox"] {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--ink);
+    color: var(--floor);
+  }
+  h1,
+  h2,
+  h3,
+  p {
+    margin: 0;
+    text-wrap: pretty;
+  }
+}
+
+/* The voice of the floor sign: verdict, counters, big numbers. */
+@utility condensed {
+  font-family: var(--font-condensed);
+  font-stretch: var(--condensed);
+  font-weight: 640;
+  letter-spacing: -0.005em;
+}
+@utility verdict {
+  font-family: var(--font-condensed);
+  font-stretch: var(--condensed);
+  font-weight: 660;
+  font-size: clamp(44px, 5.4vw, 68px);
+  line-height: 1.02;
+  letter-spacing: -0.012em;
+}
+/* Chinese breaks at the spaces we wrote around the numbers, not inside a word. */
+:lang(zh) .verdict {
+  word-break: keep-all;
+}
+@utility page-x {
+  padding-inline: clamp(16px, 5vw, 72px);
+}
+/* A value inside a sentence that opens an editor. Its line is the affordance. */
+@utility editable {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  transition: text-decoration-color 150ms var(--ease);
+  &:hover,
+  &[data-state="open"] {
+    text-decoration-color: currentColor;
+  }
+}
+
+@keyframes settle {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+@utility animate-settle {
+  animation: settle 180ms var(--ease);
+}
+@utility animate-appear {
+  animation: appear 180ms var(--ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ── Paper ── */
+@page {
+  /* No named size: A4 and Letter both fit the sheet. */
+  margin: 11mm 13mm;
+}
+@media print {
+  html,
+  body {
+    background: #fff !important;
+  }
+  html {
+    overflow: visible;
+  }
+  .no-print {
+    display: none !important;
+  }
+  * {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}

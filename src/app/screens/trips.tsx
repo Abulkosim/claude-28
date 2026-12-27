@@ -1,0 +1,147 @@
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { hasDates, type Counted } from "../data";
+import { useT } from "../i18n";
+import { useKeys } from "../keys";
+import { useStore } from "../store";
+import { Button } from "../ui/button";
+import { cn } from "../ui/cn";
+import { Table, Td, Th, Tr } from "../ui/table";
+import { Section } from "./parts";
+
+type Column = "trip" | "picker" | "time" | "stops" | "walked" | "best" | "wasted";
+const FIRST = 8;
+const MORE = 25;
+
+export function Trips({ counted }: { counted: Counted }) {
+  const { t, f } = useT();
+  const { input, result } = counted;
+  const chosen = useStore((s) => s.trip);
+  const setTrip = useStore((s) => s.setTrip);
+  const [sort, setSort] = useState<{ by: Column; down: boolean }>({ by: "wasted", down: true });
+  const [shown, setShown] = useState(FIRST);
+  /** The row the keyboard is on: a position in the list, not a trip. */
+  const [at, setAt] = useState(-1);
+  const body = useRef<HTMLTableSectionElement>(null);
+
+  const rows = useMemo(() => {
+    const all = input.tours.map((tour, i) => ({ i, tour, r: result.tours[i], wasted: result.tours[i].walked - result.tours[i].best }));
+    const key: Record<Column, (x: (typeof all)[number]) => number | string> = {
+      trip: (x) => x.tour.id,
+      picker: (x) => x.tour.picker,
+      time: (x) => x.tour.start,
+      stops: (x) => x.tour.picks.length,
+      walked: (x) => x.r.walked,
+      best: (x) => x.r.best,
+      wasted: (x) => x.wasted,
+    };
+    const k = key[sort.by];
+    const text = new Intl.Collator(f.locale, { numeric: true }).compare;
+    return all.sort((a, b) => {
+      const x = k(a);
+      const y = k(b);
+      const d = typeof x === "string" ? text(x, y as string) : x - (y as number);
+      return (sort.down ? -d : d) || a.i - b.i;
+    });
+  }, [input, result, sort, f]);
+
+  const go = (to: number) => {
+    const next = Math.min(rows.length - 1, Math.max(0, to));
+    if (next >= shown) setShown(next + 1);
+    setAt(next);
+    // After the row exists.
+    requestAnimationFrame(() => {
+      const el = body.current?.rows[next];
+      el?.focus({ preventScroll: true });
+      el?.scrollIntoView({ block: "nearest" });
+    });
+  };
+  const pick = (i: number) => {
+    setTrip(i);
+    document.getElementById("floor")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  useKeys({
+    j: () => go(at + 1),
+    k: () => go(at - 1),
+    Escape: () => setTrip(null),
+  });
+  const onKey = (e: KeyboardEvent, pos: number) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      go(pos + (e.key === "ArrowDown" ? 1 : -1));
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      pick(rows[pos].i);
+    }
+  };
+
+  const head = (by: Column, label: string, num: boolean, className?: string) => (
+    <Th num={num} className={className} sort={sort.by !== by ? "none" : sort.down ? "descending" : "ascending"} onSort={() => (setSort({ by, down: sort.by === by ? !sort.down : num }), setAt(-1))}>
+      {label}
+    </Th>
+  );
+  const many = result.counts.days > 1 && hasDates(result.counts.spanStart);
+  const wide = "max-sm:hidden";
+
+  return (
+    <Section title={t.trips.title} note={t.trips.hint}>
+      <Table className="mt-4">
+        <thead>
+          <Tr>
+            {head("trip", t.trips.trip, false)}
+            {head("picker", t.trips.picker, false, wide)}
+            {head("time", t.trips.time, true, wide)}
+            {head("stops", t.trips.stops, true, "max-md:hidden")}
+            {head("walked", t.trips.walked, true)}
+            {head("best", t.trips.best, true, wide)}
+            {head("wasted", t.trips.wasted, true)}
+          </Tr>
+        </thead>
+        <tbody ref={body}>
+          {rows.slice(0, shown).map(({ i, tour, r, wasted }, pos) => {
+            const time = many ? f.dateTime(tour.start) : f.time(tour.start);
+            return (
+              <Tr
+                key={i}
+                tabIndex={pos === Math.max(0, at) ? 0 : -1}
+                aria-current={chosen === i || undefined}
+                onFocus={() => setAt(pos)}
+                onKeyDown={(e) => onKey(e, pos)}
+                onClick={() => pick(i)}
+                className={cn("cursor-pointer transition-colors duration-150 hover:bg-ink/5 focus-visible:-outline-offset-2", chosen === i && "bg-ink/10 hover:bg-ink/10")}
+              >
+                <Td className="font-medium max-sm:py-2.5 sm:whitespace-nowrap">
+                  <span className="break-all">{tour.id}</span>
+                  <span className="block text-xs font-normal text-quiet sm:hidden">
+                    {tour.picker || t.pickers.unknown}, {time}
+                  </span>
+                </Td>
+                <Td className={wide}>
+                  <span className="line-clamp-1 break-all">{tour.picker || t.pickers.unknown}</span>
+                </Td>
+                <Td num className={cn("text-quiet", wide)}>
+                  {time}
+                </Td>
+                <Td num className="text-quiet max-md:hidden">
+                  {f.int(tour.picks.length)}
+                </Td>
+                <Td num>{f.metres(r.walked, "m").text}</Td>
+                <Td num className={wide}>
+                  {f.metres(r.best, "m").text}
+                </Td>
+                <Td num className="font-semibold">
+                  {f.metres(wasted, "m").text}
+                </Td>
+              </Tr>
+            );
+          })}
+        </tbody>
+      </Table>
+      {shown < rows.length && (
+        <p className="mt-4 flex items-center gap-4 text-sm text-quiet">
+          <Button onClick={() => setShown(shown + MORE)}>{t.trips.more(Math.min(MORE, rows.length - shown))}</Button>
+          {t.trips.of(shown, rows.length)}
+        </p>
+      )}
+    </Section>
+  );
+}

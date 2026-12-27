@@ -1,0 +1,50 @@
+import { useMemo, useState } from "react";
+import type { Counted } from "../data";
+import { useT } from "../i18n";
+import { Button } from "../ui/button";
+import { Table, Td, Th, Tr } from "../ui/table";
+import { Section } from "./parts";
+
+const FIRST = 12;
+
+export function Pickers({ counted }: { counted: Counted }) {
+  const { t, f } = useT();
+  const [all, setAll] = useState(false);
+  const rows = useMemo(() => [...counted.result.pickers].sort((a, b) => b.walked - b.best - (a.walked - a.best)), [counted]);
+  const shown = all ? rows : rows.slice(0, FIRST);
+  return (
+    <Section title={t.pickers.title} note={t.pickers.note}>
+      <Table className="mt-4">
+        <thead>
+          <Tr>
+            <Th>{t.trips.picker}</Th>
+            <Th num className="max-sm:hidden">{t.pickers.trips}</Th>
+            <Th num className="max-md:hidden">{t.pickers.picks}</Th>
+            <Th num className="max-sm:hidden">{t.trips.walked}</Th>
+            <Th num>{t.trips.wasted}</Th>
+            <Th num>{t.pickers.share}</Th>
+          </Tr>
+        </thead>
+        <tbody>
+          {shown.map((p) => (
+            <Tr key={p.picker}>
+              <Td className="font-medium">
+                <span className="line-clamp-1 break-all">{p.picker || t.pickers.unknown}</span>
+              </Td>
+              <Td num className="text-quiet max-sm:hidden">{f.int(p.tours)}</Td>
+              <Td num className="text-quiet max-md:hidden">{f.int(p.picks)}</Td>
+              <Td num className="max-sm:hidden">{f.metres(p.walked, "km").text}</Td>
+              <Td num className="font-semibold">{f.metres(p.walked - p.best, "km").text}</Td>
+              <Td num>{f.percent(p.walked > 0 ? (p.walked - p.best) / p.walked : 0)}</Td>
+            </Tr>
+          ))}
+        </tbody>
+      </Table>
+      {!all && rows.length > FIRST && (
+        <Button className="mt-4" onClick={() => setAll(true)}>
+          {t.pickers.more(rows.length - FIRST)}
+        </Button>
+      )}
+    </Section>
+  );
+}

@@ -5,7 +5,7 @@ import { Check } from "./screens/check";
 import { Failed } from "./screens/failed";
 import { Header } from "./screens/header";
 import { KeysDialog } from "./screens/keys-dialog";
-import { DropAnywhere, OpenDialog } from "./screens/open";
+import { DropAnywhere, OpenDialog, pickFile } from "./screens/open";
 import { Report } from "./screens/report";
 import { Verdict } from "./screens/verdict";
 import { Working } from "./screens/work";
@@ -14,7 +14,7 @@ import { TooltipProvider } from "./ui/tooltip";
 
 export function App() {
   const { t, lang } = useT();
-  const { screen, counted, opened, settings, preview, notice, setDialog, show } = useStore();
+  const { screen, counted, opened, settings, preview, notice, setDialog, show, toggleReport } = useStore();
   useEffect(() => applyLang(lang), [lang]);
   /** The page has shown its first result. Until then nobody asked for a screen, so none takes the focus. */
   const begun = useRef(false);
@@ -29,15 +29,16 @@ export function App() {
     if (screen !== "work") begun.current = true;
   }, [screen]);
   useKeys({
-    o: () => setDialog("open"),
-    r: () => show(screen === "report" ? "verdict" : "report"),
+    // Where a file can't be read, the button there goes straight to the file picker.
+    o: () => (screen === "error" ? pickFile() : setDialog("open")),
+    r: toggleReport,
     "?": () => setDialog("keys"),
     ...(screen === "report" ? { Escape: () => show("verdict") } : {}),
   });
 
   return (
     <TooltipProvider>
-      <div className="mx-auto max-w-[1560px]">
+      <div className="mx-auto max-w-[1680px]">
         <div className="no-print">
           <Header />
           {notice && (

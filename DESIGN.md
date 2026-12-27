@@ -22,7 +22,7 @@ Red means waste. It is used for wasted metres and nothing else: not for errors, 
 | --- | --- | --- | --- |
 | `--floor` | `#E3E4E0` | `#1A1C1E` | page ground, the sealed concrete |
 | `--rack` | `#C9CBC5` | `#2A2D30` | racks on the plan, quiet filled areas |
-| `--lift` | `#F1F2EF` | `#232629` | a surface that sits above the floor: popovers, the open dialog, inputs |
+| `--lift` | `#F1F2EF` | `#232629` | a surface that sits above the floor: popovers, the open dialog, inputs. It has a 1 px rule and no shadow |
 | `--ink` | `#14171A` | `#ECEEEA` | text, the walked trail |
 | `--quiet` | `#565C61` | `#A2A8AC` | secondary text |
 | `--rule` | `rgb(20 23 26 / .14)` | `rgb(236 238 234 / .16)` | the rare line |
@@ -51,7 +51,7 @@ Sofia Sans was the first choice and was dropped: it has no `ʻ` (U+02BB), which 
 
 ## Layout
 
-Left aligned, one wide column, generous outer margin. The first screen holds the headline, the whole plan with its door, and the replay bar, so the plan is limited in height, stands at the left, and "Where the waste is" takes the room beside it. No cards. No pills. No boxes around sections: space separates them, and a rule appears only where space can't do the job (table rows).
+Left aligned, one wide column up to 1,680 px, generous outer margin. The first screen holds the headline, the whole plan with its door, and the replay bar, so the plan is limited in height, stands at the left with about two thirds of the width, and a table takes the rest: "Where the waste is", or the stops of the trip in hand. On wide screens the plan gets the extra. The table names the five worst places and puts all others in one last row, so the column adds up to the headline. What the colours mean is said under the table, so that the plan keeps its height; on a narrow window it is said under the plan. No cards. No pills. No boxes around sections: space separates them, and a rule appears only where space can't do the job (table rows).
 
 ```
 Qadam  Sample warehouse, made up, Tue 13 Oct        Report  EN  ☼  [Open a pick log]
@@ -59,22 +59,24 @@ Qadam  Sample warehouse, made up, Tue 13 Oct        Report  EN  ☼  [Open a pic
 This shift walked 197.8 km.
 62.2 km of it was for nothing.                               Walked  Best order
 That is 14 h 24 min of walking. About €259 a day at €18 an hour.
+Change how the work is organised and up to 137.3 km comes off.
 
  A  B  C  D  E  F  G  H                 Where the waste is
 ┌───────────────────────────┐           Place           Walked, km   Wasted, km
 │ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌   │           Front walkway         63.8         21.9
 │ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌   │           Back walkway          27.5         10.3
-│ ■ door                    │           Aisle M               10.8          3.9
-└───────────────────────────┘
-The wider the band, the more often it was walked. Red is what a better order removes.
+│ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌   │           Aisle M               10.8          3.9
+│ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌   │           17 other aisles       81.6         21.9
+│ ■ door                    │           The wider the band, the more often it
+└───────────────────────────┘           was walked. Red is what the best order would not need.
  ▶  06:00 ───────────────●──── 13:36  1×     walked 197.8 km   wasted 62.2 km
-Counted with 1.2 m bays, 3.4 m between aisles, the door at the left end. Change
+Counted with 1.2 m bays, 3.4 m between aisles, the door at the left end, trips by the column tour_id. Change
 
 Ways to walk less                  Less walking, km   Worth a day   What it takes
-Sort the pick list by aisle                   −46.7          €195
+Sort the pick list by aisle and bay           −46.7          €195
 The shortest order for every trip             −62.2          €259
-Put orders on one cart                       −125.9          €525
-Move fast items closer                        −83.5          €348
+Put orders on one cart                        −63.7          €266
+Move fast items closer                        −21.3           €89
 All together                                 −137.3          €572
 
 The worst trips                         (rows: click to see it on the floor)
@@ -112,6 +114,7 @@ No spinners. While a file is read, the floor draws itself as far as it is known 
 
 Radix primitives (the `radix-ui` package), styled here in the shadcn manner: `src/app/ui/*.tsx`, one file per control, variants with `class-variance-authority`. No native select, checkbox, dialog or range input. No default library look showing through.
 
+- One of a few with an explanation each: a list of radios with rules between them. Several of many: checkboxes with the count at the right.
 - Buttons: ink on floor. The primary action is a solid ink button. There is one primary action on a screen.
 - A choice between two or three views is words in a row, the chosen one in ink over a 3 px band. No box around them.
 - Radius: 6 px on controls, 0 on the floor drawing and tables. Not one radius on everything.
@@ -120,7 +123,7 @@ Radix primitives (the `radix-ui` package), styled here in the shadcn manner: `sr
 
 ## States to design
 
-Sample (first open), reading a file, check the reading, verdict, one trip selected, a file we can't read, a file with rows we skipped ("Skipped 212 rows: 180 had no location, 32 had a date we couldn't read"), a log with nothing to save ("This shift was already walked close to the shortest way: 1.8% over"), a reading we doubt (said at the top of the check screen; if the headline would mislead, the first action leads to the fix and "Count anyway" is the second), a log with no times, a layout we can't model, print (one page, A4 or Letter).
+Sample (first open), reading a file, check the reading, verdict, one trip selected, a file we can't read, a file with rows we skipped ("Skipped 212 rows: 180 had no location, 32 had a date we couldn't read"), a log with nothing to save ("This shift was already walked close to the shortest way: 1.8% over"), a reading we doubt (said at the top of the check screen; if the headline would mislead, the first action leads to the fix and "Count anyway" is the second), a log where the chosen kinds of rows leave no picks, a log with no times, a layout we can't model, print (one page, A4 or Letter).
 
 ## Never
 

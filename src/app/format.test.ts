@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatter, parseNumber, type Lang } from "./format";
+import { formatter, limited, parseNumber, withinLog, type Lang } from "./format";
 
 const flat = (s: string) => s.replace(/[\u00a0\u202f]/g, " ");
 const en = formatter("en");
@@ -68,11 +68,6 @@ describe("money and shares", () => {
     expect(flat(uz.about(39_400_000, "UZS"))).toBe("39 000 000 soʻm");
     expect(en.about(0, "EUR")).toBe("€0");
   });
-  it("never rounds up what could be saved", () => {
-    expect(flat(en.upTo(143_970))).toBe("143 km");
-    expect(flat(en.upTo(8190))).toBe("8.1 km");
-    expect(flat(en.upTo(640.9))).toBe("640 m");
-  });
   it("gives a decimal to small shares only", () => {
     expect(en.percent(0.018)).toBe("1.8%");
     expect(en.percent(0.326)).toBe("33%");
@@ -107,6 +102,33 @@ describe("dates are wall-clock, read as UTC", () => {
     expect(en.span(t, t + 3_600_000)).toBe("Tue 14 Oct");
     expect(en.span(t, t + 2 * 86_400_000)).toBe("Tue 14 Oct – Thu 16 Oct");
   });
+});
+
+describe("the ends of a log", () => {
+  const midnight = Date.UTC(2026, 9, 13);
+  it("keeps a shift that starts at midnight on its own day", () => {
+    // The replay leaves the door 20 seconds before the first pick.
+    const t = withinLog(midnight - 20_000, midnight, midnight + 3_600_000);
+    expect(en.dateTime(t)).toBe("Tue 13 Oct, 00:00");
+    expect(en.date(midnight)).toBe("Tue 13 Oct");
+    expect(uz.dateTime(midnight)).toBe("Sesh, 13-okt, 00:00");
+    expect(withinLog(midnight + 4_000_000, midnight, midnight + 3_600_000)).toBe(midnight + 3_600_000);
+  });
+  it("shows the year when the log runs over new year, or when asked", () => {
+    const [a, b] = [Date.UTC(2025, 11, 30), Date.UTC(2026, 0, 2)];
+    expect(en.span(a, b)).toBe("Tue 30 Dec 2025 – Fri 2 Jan 2026");
+    expect(en.span(midnight, midnight)).toBe("Tue 13 Oct");
+    expect(en.span(midnight, midnight, true)).toBe("Tue 13 Oct 2026");
+    expect(uz.span(midnight, midnight, true)).toBe("Sesh, 13-okt 2026");
+    expect(flat(ru.span(midnight, midnight, true))).toMatch(/2026$/);
+    expect(zh.span(midnight, midnight, true)).toContain("2026年");
+  });
+});
+
+it("says which limit a typed number hit", () => {
+  expect(limited(60, 0.2, 12)).toEqual({ value: 12, hit: "most" });
+  expect(limited(0, 0.4, 3)).toEqual({ value: 0.4, hit: "least" });
+  expect(limited(1.2, 0.4, 3)).toEqual({ value: 1.2, hit: null });
 });
 
 describe("parseNumber", () => {

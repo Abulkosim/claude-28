@@ -1,4 +1,5 @@
-import type { Counted } from "../data";
+import { hasDates, type Counted } from "../data";
+import { sameDay } from "../format";
 import { fill, Rich, useT } from "../i18n";
 import { useStore } from "../store";
 import { Button } from "../ui/button";
@@ -24,7 +25,9 @@ export function HowCounted({ counted }: { counted: Counted }) {
         <div className="grid max-w-[64ch] content-start gap-3">
           <p>
             <Rich text={t.counted.walked} parts={term(t.counted.walkedTerm)} />
-            {counted.settings.mapping.tour === null && counted.settings.mapping.order !== null && `${f.gap}${t.counted.byOrder}`}
+            {f.gap}
+            {t.counted.atLeast}
+            {counted.trips.rule === "orders" && `${f.gap}${t.counted.byOrder}`}
           </p>
           <p>
             <Rich text={t.counted.best} parts={term(t.counted.bestTerm)} />
@@ -35,6 +38,7 @@ export function HowCounted({ counted }: { counted: Counted }) {
             <Rich text={t.counted.wasted} parts={term(t.counted.wastedTerm)} />
           </p>
           <p>{t.counted.sameLog}</p>
+          {!counted.noClock && hasDates(c.spanStart) && (c.days > 1 || !sameDay(c.spanStart, c.spanEnd)) && <p>{t.counted.days}</p>}
         </div>
         <div className="grid max-w-[64ch] content-start gap-6">
           <div>
@@ -50,7 +54,7 @@ export function HowCounted({ counted }: { counted: Counted }) {
             <p className="mt-1">{t.counted.log(c.tours, c.picks, c.pickers, c.locations)}</p>
             <div className="mt-1">
               <DoubtLines doubts={counted.doubts} className="mt-1" />
-              <Skipped issues={counted.issues} unknown={counted.unknown} />
+              <Skipped issues={counted.issues} unknown={counted.unknown} doubts={counted.doubts} lost={counted.lost} />
             </div>
             <Button variant="text" className="mt-3 font-normal" onClick={() => void recheck()}>
               {t.counted.reread}

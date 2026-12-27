@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { ColumnMapping, DoubtKind, FloorParams, LocationPattern, Role, TokenRole } from "../../engine/types";
+import type { ColumnMapping, Doubt, DoubtKind, FloorParams, LocationPattern, Role, TokenRole } from "../../engine/types";
+import { fitOfRows, whyNone } from "../cause";
 import { hasDates, hasLocation, type Dates, type Opened, type Preview, type Settings } from "../data";
-import { fill, Rich, useT } from "../i18n";
+import { fill, Rich, useT, type Dict } from "../i18n";
 import { useKeys } from "../keys";
 import { pageTop, quickScroll } from "../scroll";
 import { useStore } from "../store";
@@ -12,6 +13,7 @@ import { NumberField } from "../ui/number-field";
 import { Select } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { Segmented } from "../ui/toggle-group";
+import { Cut, RowsToCount } from "./cut";
 import { DoubtLines } from "./doubts";
 import { Field, Plan } from "./parts";
 import { Skipped } from "./skipped";
@@ -23,13 +25,27 @@ const JOINED = "joined";
 const SURE = 0.6;
 const HEAD = "condensed text-lg";
 
-/** Where a doubt is settled: these columns, or how the code is cut. */
-const FIX: Partial<Record<DoubtKind, Role[]>> = {
-  "no-time": ["time"],
-  "no-walk-order": ["time"],
-  "no-trip-column": ["picker", "order", "tour"],
-  "giant-trips": ["order", "tour"],
-  "one-pick-trips": ["order", "tour"],
+/** The part of the screen where a doubt is settled, and the columns to open there. */
+const FIX: Partial<Record<DoubtKind, { at: string; roles?: Role[] }>> = {
+  "no-time": { at: "col-time", roles: ["time"] },
+  "no-walk-order": { at: "col-time", roles: ["time"] },
+  "scanned-later": { at: "col-time", roles: ["time"] },
+  "no-trip-column": { at: "col-picker", roles: ["picker", "order", "tour"] },
+  "no-picker-column": { at: "col-picker", roles: ["picker"] },
+  "giant-trips": { at: "trips", roles: ["order", "tour"] },
+  "long-trips": { at: "trips", roles: ["order", "tour"] },
+  "too-far-for-the-clock": { at: "building" },
+};
+
+/** The same for doubts that don't stop anyone. */
+const LEADS: Partial<Record<DoubtKind, string>> = {
+  "two-readings": "trips",
+  "orders-merged": "trips",
+  "one-pick-trips": "trips",
+  "no-picker-column": "col-picker",
+  "too-far-for-the-clock": "building",
+  "deep-floor": "building",
+  "rows-filtered": "rows",
 };
 
 /** Under this many picks a missing floor says nothing about the codes. */
@@ -46,53 +62,82 @@ export function Check({ opened, settings, preview }: { opened: Opened; settings:
   const locations = preview ? Object.keys(preview.floor.stops).length : 0;
   const parts = pattern.roles;
   const modelled = !preview || (locations > 0 && preview.floor.layout.aisles > 1);
+  const none = ({ cause, at }: ReturnType<typeof whyNone>) => ({ say: t.check.noPicks[cause], at });
   const badTime = (preview?.issues.find((i) => i.kind === "bad-time")?.count ?? 0) > opened.rows / 2;
   const badParts = !parts.includes("aisle") || parts.filter((r) => r === "bay").length !== 1;
   // The real cause first: without picks there is no floor either.
-  const problem = !hasLocation(mapping)
-    ? t.check.needLoc
+  const problem: { say: string; at?: string } | null = !hasLocation(mapping)
+    ? { say: t.check.needLoc, at: "col-loc" }
     : !preview
       ? null
       : badTime
-        ? t.check.badTime
+        ? { say: t.check.badTime, at: "col-time" }
         : badParts
-          ? t.check.needAisle
+          ? { say: t.check.needAisle, at: "codes" }
           : preview.picks === 0
-            ? preview.floor.unknown.length
-              ? t.check.needAisle
-              : t.check.noPicks
+            ? none(whyNone({ ...preview, unknown: preview.floor.unknown.length }))
             : !modelled
               ? preview.picks < FEW
-                ? t.check.tooFew(preview.picks)
-                : t.check.needAisle
+                ? { say: t.check.tooFew(preview.picks) }
+                : { say: t.check.needAisle, at: "codes" }
               : null;
-  const lostFloor = preview !== null && !modelled && (problem === t.check.needAisle || problem === null);
+  const lostFloor = preview !== null && !modelled && (problem?.at === "codes" || problem === null);
   const shape = (p: Partial<FloorParams>) => change({ floor: { ...floor, ...p } });
-  const when = (ms: number) => (hasDates(ms) ? f.dateTime(ms) : f.time(ms));
+  // Two years in one log is often a wrong date, so then the year is shown.
+  const newYear = !!preview?.span && new Date(preview.span[0]).getUTCFullYear() !== new Date(preview.span[1]).getUTCFullYear();
+  const when = (ms: number) => (hasDates(ms) ? `${f.date(ms, newYear)}${f.lang === "zh" ? " " : ", "}${f.time(ms)}` : f.time(ms));
   const readAs = ({ order, sep }: Dates) => (order === "none" ? t.check.datesNone : order ? fill(t.check.dates, { order: order.map((o) => t.check.dateParts[o]).join(sep) }) : "");
   const ready = !problem && preview !== null;
 
   // The bar at the foot already says what is wrong, so the doubt that says the same stays out.
-  const doubts = preview?.doubts.filter((d) => !(problem && d.kind === "nothing-placed")) ?? [];
+  const doubts = preview?.doubts.filter((d) => !(problem && (d.kind === "nothing-placed" || (d.kind === "rows-filtered" && !preview.picks)))) ?? [];
   const stop = ready ? doubts.find((d) => d.level === "stop") : undefined;
-  const fixRoles = stop && FIX[stop.kind];
+  const only = (preview?.trips.choices.length ?? 0) < 2;
+  const settle = stop && (FIX[stop.kind] ?? { at: "codes" });
+  /** Where the first action leads when it is not to count. With one way to cut the trips, the columns are what can change. */
+  const aim = problem ? problem.at : settle?.at === "trips" && only ? "col-order" : settle?.at;
+  const aimRoles = problem ? (ROLES.filter((r) => `col-${r}` === aim) as Role[]) : (settle?.roles ?? []);
 
+  const [cutting, setCutting] = useState(false);
   /** Columns whose select the person asked for. */
   const [editing, setEditing] = useState<Role[]>([]);
   const goTo = (id: string) =>
     // After the select is there.
     requestAnimationFrame(() => {
       const el = document.getElementById(id);
-      if (el) quickScroll(pageTop(el) - 24, () => el.querySelector<HTMLElement>("[role=combobox], button")?.focus({ preventScroll: true }));
+      if (el) quickScroll(pageTop(el) - 24, () => el.querySelector<HTMLElement>("[role=radio][data-state=checked], [role=combobox], input, button")?.focus({ preventScroll: true }));
     });
   const fix = () => {
-    if (fixRoles) setEditing((e) => [...new Set([...e, ...fixRoles])]);
-    goTo(fixRoles ? `col-${fixRoles[0]}` : "codes");
+    if (!aim) return;
+    if (aim.startsWith("col-")) setEditing((e) => [...new Set([...e, ...aimRoles])]);
+    if (aim === "trips") setCutting(true);
+    goTo(aim);
+  };
+
+  /** The way out of a doubt that is not the first action. A zone left out is put back in one click. */
+  const way = (d: Doubt) => {
+    const zone = d.kind === "zone-left-out" ? opened.headers.indexOf(d.example ?? "") : -1;
+    const at = LEADS[d.kind] ?? (zone >= 0 && mapping.loc !== null ? "zone" : null);
+    if (!at || (at === "trips" && only)) return null;
+    const act = () => {
+      if (at === "zone") return change({ mapping: { ...mapping, loc: null, locParts: [zone, mapping.loc!] } });
+      if (at === "trips") setCutting(true);
+      if (at === "col-picker") setEditing((e) => [...new Set<Role>([...e, "picker"])]);
+      goTo(at);
+    };
+    return (
+      <>
+        {f.gap}
+        <Button variant="text" className="inline whitespace-normal text-left text-base font-normal" onClick={act}>
+          {at === "zone" ? t.check.addZone(d.example!) : fixLabel(t, at)}
+        </Button>
+      </>
+    );
   };
 
   // Enter can come before the first preview does. It is kept, not lost.
   const [asked, setAsked] = useState(false);
-  const go = () => (stop ? fix() : ready ? void count() : setAsked(!preview));
+  const go = () => (aim ? fix() : ready ? void count() : setAsked(!preview));
   useEffect(() => {
     if (!asked || !preview) return;
     setAsked(false);
@@ -117,7 +162,7 @@ export function Check({ opened, settings, preview }: { opened: Opened; settings:
       </p>
       {doubts.length > 0 && (
         <div className="mt-4 grid max-w-[80ch] gap-1.5 text-base" role="status">
-          <DoubtLines doubts={doubts} />
+          <DoubtLines doubts={doubts} action={(d) => d !== stop && way(d)} />
         </div>
       )}
       {preview && modelled && preview.picks > 0 && (
@@ -136,6 +181,9 @@ export function Check({ opened, settings, preview }: { opened: Opened; settings:
           )}
         </p>
       )}
+      {preview && modelled && preview.picks > 0 && (
+        <Cut trips={preview.trips} column={opened.headers[mapping.tour ?? -1] ?? ""} open={cutting} onOpen={setCutting} onChange={(trips) => change({ trips })} />
+      )}
       {sheets.length > 1 && (sheets.filter((s) => s.log || s.read).length > 1 || doubts.some((d) => d.kind === "not-first-sheet")) && (
         <Field label={t.check.sheet} className="mt-4 max-w-[500px]">
           <Select
@@ -150,14 +198,15 @@ export function Check({ opened, settings, preview }: { opened: Opened; settings:
 
       <div className="mt-10 grid gap-x-20 gap-y-14 lg:grid-cols-[minmax(0,500px)_minmax(0,1fr)]">
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-14">
+          {preview && preview.kinds.length > 0 && <RowsToCount kinds={preview.kinds} filter={mapping.rows ?? null} onChange={(rows) => change({ mapping: { ...mapping, rows } })} />}
           <Columns key={opened.id} opened={opened} mapping={mapping} preview={preview} editing={editing} onEdit={(r) => setEditing((e) => [...e, r])} onChange={(m) => change({ mapping: m })} />
-          <Codes pattern={pattern} examples={preview?.pattern.examples ?? pattern.examples} fit={preview?.pattern.fit ?? pattern.fit} />
+          <Codes pattern={pattern} examples={preview?.pattern.examples ?? pattern.examples} fit={preview && fitOfRows(preview)} />
           <Building floor={floor} names={names} onChange={shape} />
           {preview && (
             <section id="skipped">
               <h2 className={HEAD}>{t.check.skipped}</h2>
               <div className="mt-2 text-sm">
-                <Skipped issues={preview.issues} unknown={preview.floor.unknown} />
+                <Skipped issues={preview.issues} unknown={preview.floor.unknown} doubts={preview.doubts} lost={lost} />
               </div>
             </section>
           )}
@@ -197,7 +246,7 @@ export function Check({ opened, settings, preview }: { opened: Opened; settings:
               )}
             </div>
             <div className="mt-3 grid gap-1 text-sm text-quiet">
-              {preview && modelled && <p>{t.check.doorClick}</p>}
+              {preview && modelled && <p><span className="pointer-coarse:hidden">{t.check.doorClick}</span><span className="hidden pointer-coarse:inline">{t.check.doorTap}</span></p>}
               {preview?.span && !preview.noClock && (
                 <p>
                   {fill(t.check.firstLast, { first: when(preview.span[0]), last: when(preview.span[1]) })}
@@ -205,7 +254,6 @@ export function Check({ opened, settings, preview }: { opened: Opened; settings:
                   {readAs(preview.dates)}
                 </p>
               )}
-              {preview && !preview.noClock && mapping.tour === null && mapping.order === null && <p className="text-ink">{t.check.gaps}</p>}
             </div>
           </div>
         </div>
@@ -213,9 +261,9 @@ export function Check({ opened, settings, preview }: { opened: Opened; settings:
 
       {/* Always in reach: if the guess is right, this is the only thing to press. */}
       <div id="go" className="fixed inset-x-0 bottom-0 z-30 border-t border-rule bg-floor">
-        <div className="page-x mx-auto flex max-w-[1560px] flex-wrap items-center justify-end gap-x-3 gap-y-2 pb-[max(12px,env(safe-area-inset-bottom))] pt-3">
+        <div className="page-x mx-auto flex max-w-[1680px] flex-wrap items-center justify-end gap-x-3 gap-y-2 pb-[max(12px,env(safe-area-inset-bottom))] pt-3">
           <p className={cn("min-w-0 grow text-sm max-sm:basis-full", problem ? "text-ink" : "text-quiet")} role="status">
-            {problem ?? (preview && t.check.picks(preview.picks, preview.tours))}
+            {problem?.say ?? (preview && t.check.picks(preview.picks, preview.tours))}
           </p>
           <div className="flex min-w-0 gap-2 max-sm:w-full max-sm:flex-wrap">
             {counted && (
@@ -228,8 +276,8 @@ export function Check({ opened, settings, preview }: { opened: Opened; settings:
                 {t.check.anyway}
               </Button>
             )}
-            <Button variant="primary" size="lg" onClick={go} disabled={!ready} className="max-sm:grow">
-              {stop ? (fixRoles ? t.check.fixColumns : t.check.fixCodes) : t.check.go}
+            <Button variant="primary" size="lg" onClick={go} disabled={!ready && !aim} className="max-sm:grow">
+              {aim ? fixLabel(t, aim) : t.check.go}
             </Button>
           </div>
         </div>
@@ -237,6 +285,8 @@ export function Check({ opened, settings, preview }: { opened: Opened; settings:
     </main>
   );
 }
+
+const fixLabel = (t: Dict, at: string) => (at === "trips" ? t.check.fixTrips : at === "codes" ? t.check.fixCodes : at === "building" ? t.check.fixBuilding : at === "rows" ? t.check.fixRows : t.check.fixColumns);
 
 /** Room for the plan before anyone scrolls: down to the bar at the foot, with the door clear of it. */
 function usePlanHeight(side: React.RefObject<HTMLElement | null>, plan: React.RefObject<HTMLElement | null>) {
@@ -399,7 +449,7 @@ function Row({ label, note, loud, quiet, children }: { label: string; note: stri
   );
 }
 
-function Codes({ pattern, examples, fit }: { pattern: LocationPattern; examples: LocationPattern["examples"]; fit: number }) {
+function Codes({ pattern, examples, fit }: { pattern: LocationPattern; examples: LocationPattern["examples"]; fit: ReturnType<typeof fitOfRows> }) {
   const { t, f } = useT();
   const { change, recut } = useStore.getState();
   const mode = pattern.split.mode;
@@ -426,8 +476,7 @@ function Codes({ pattern, examples, fit }: { pattern: LocationPattern; examples:
       <h2 className={HEAD}>{t.check.codes}</h2>
       <p className="mt-1 text-sm text-quiet">
         {t.check.codesNote}
-        {f.gap}
-        {fill(t.check.fit, { share: f.percent(fit) })}
+        {fit && f.gap + fill(t.check.fit, { share: f.percent(fit.share), codes: f.int(fit.codes), all: f.int(fit.all) })}
       </p>
       {/* On a phone each part has a line of its own: its examples, then what it means. */}
       <div className="mt-4 grid gap-y-1.5 sm:flex sm:flex-wrap sm:gap-x-3 sm:gap-y-6">
@@ -470,7 +519,7 @@ function Building({ floor, names, onChange }: { floor: FloorParams; names: strin
     ...names.map((n, i) => ({ value: String(i), label: t.check.doorAisle(n) })),
   ];
   return (
-    <section>
+    <section id="building">
       <h2 className={HEAD}>{t.check.building}</h2>
       <p className="mt-1 text-sm text-quiet">{t.check.buildingNote}</p>
       <div className="mt-4 grid gap-3.5">

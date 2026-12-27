@@ -1,4 +1,6 @@
+import type { AuditResult } from "../engine/types";
 import type { Lang } from "./format";
+import type { Dict } from "./i18n";
 
 /** The person's own numbers. They turn metres into hours and money. */
 export interface Assumptions {
@@ -30,7 +32,8 @@ export const assumed = (lang: Lang, own: Partial<Assumptions>): Assumptions => (
 export function worth(metres: number, days: number, a: Assumptions) {
   const seconds = metres / a.speed / Math.max(1, days);
   const exact = (seconds / 3600) * a.rate;
-  const perDay = exact < 1 ? Math.round(exact * 100) / 100 : Math.round(exact);
+  // Three figures: it stands after "about".
+  const perDay = exact < 1 ? Math.round(exact * 100) / 100 : Math.round(Number(exact.toPrecision(3)));
   return { seconds, perDay, perYear: perDay * a.days };
 }
 
@@ -43,5 +46,54 @@ export const NOTHING = 10;
 /** Over this share of rows left out, the verdict says so itself. */
 export const MANY_LOST = 0.02;
 
-/** What a plain sort of the list by aisle saves, or null when it saves nothing worth the name. */
-export const sortSaves = (m: { walked: number; sShape: number }) => (m.walked - m.sShape >= NOTHING ? m.walked - m.sShape : null);
+/** What sorting the pick list by aisle and bay saves, or null when it saves nothing worth the name. */
+export const sortSaves = (m: { walked: number; sorted: number }) => (m.walked - m.sorted >= NOTHING ? m.walked - m.sorted : null);
+
+/**
+ * What each way to walk less adds, metres. Null: no number to give.
+ * The sort and the shortest order are both against the walk as it was. Carts
+ * and places come on top of the shortest order, so theirs are against that.
+ */
+export function ways({ metres: m, batching, slotting }: Pick<AuditResult, "metres" | "batching" | "slotting">, cartOrders: number) {
+  return {
+    sort: sortSaves(m),
+    order: m.walked - m.best < NOTHING ? null : m.walked - m.best,
+    carts: batching.available && cartOrders > 1 ? m.best - m.batched : null,
+    slots: slotting.swaps.length ? m.best - m.slotted : null,
+    all: m.walked - m.combined,
+  };
+}
+
+/** One unit for a whole log: under two kilometres of walking, everything is in metres. */
+export const unitFor = (walked: number): "m" | "km" => (walked < 2000 ? "m" : "km");
+
+/** Fewer picks than this is a try, not a working day to make a year of. */
+export const FEW_PICKS = 50;
+
+export const moneyText = (t: Dict, c: { picks: number; days: number }) => (c.days > 1 ? t.verdict.moneyDays : t.verdict.money).replace("{yearly}", c.picks < FEW_PICKS ? "" : t.verdict.yearly);
+
+export interface Place {
+  name: string;
+  walked: number;
+  wasted: number;
+  /** One of the walkways across, not an aisle. */
+  across?: boolean;
+}
+
+/**
+ * The places with the most of it, and one row for all the others. `grain` is
+ * the metres the last shown digit stands for: the last row takes up the
+ * rounding, so the column adds up to the total beside the floor.
+ */
+export function worst(places: Place[], by: "walked" | "wasted", most: number, grain: number) {
+  const sorted = [...places].sort((a, b) => b[by] - a[by]);
+  if (sorted.length <= most + 1) return { top: sorted, rest: null };
+  // A row that shows zero says nothing.
+  const top = sorted.slice(0, most).filter((p, i) => i === 0 || Math.round(p[by] / grain) > 0);
+  const others = sorted.slice(top.length);
+  const left = (k: "walked" | "wasted") => {
+    const shown = (v: number) => Math.round(v / grain);
+    return Math.max(0, shown(sorted.reduce((n, p) => n + p[k], 0)) - top.reduce((n, p) => n + shown(p[k]), 0)) * grain;
+  };
+  return { top, rest: { count: others.length, aisles: others.every((p) => !p.across), walked: left("walked"), wasted: left("wasted") } };
+}

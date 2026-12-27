@@ -1,14 +1,18 @@
 import { Printer } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { unread } from "../cause";
+import { copyText } from "../copy";
 import { renderStill, type Counted } from "../data";
 import { fill, Rich, useT } from "../i18n";
 import { NB } from "../format";
-import { CLOSE, MANY_LOST, NOTHING, sortSaves, worth } from "../money";
+import { CLOSE, MANY_LOST, moneyText, NOTHING, ways, worth } from "../money";
 import { useStore } from "../store";
 import { Button } from "../ui/button";
 import { cn } from "../ui/cn";
-import { main, useDoubts } from "./doubts";
-import { Qty, useAssumptions, useFloorLabels, useLogName, useSizes } from "./parts";
+import { useDoubts } from "./doubts";
+import { Qty, useAssumptions, useFloorLabels, useLogName, useSizes, useUnit } from "./parts";
+import { Places } from "./places";
+import { main } from "./trust";
 import { useProven } from "./how-counted";
 
 const framed = (() => {
@@ -29,19 +33,32 @@ function useFacts(counted: Counted) {
   const w = worth(wasted, counts.days, a);
   const over = m.best > 0 ? wasted / m.best : 0;
   const p = counted.input.params;
-  const sorted = sortSaves(m);
-  const ways = [
-    { name: t.levers.sort, saved: sorted, takes: sorted !== null ? t.levers.sortTakes : nothing ? t.levers.orderDone : t.levers.sortNone },
-    { name: t.levers.order, saved: nothing ? null : wasted, takes: nothing ? t.levers.orderDone : t.levers.orderTakes },
-    { name: t.levers.carts, saved: batching.available ? m.walked - m.batched : null, takes: !batching.available ? t.levers[batching.reason === "no-clock" ? "cartsClock" : "cartsNone"] : fill(t.levers.cartsTakes, { orders: t.levers.orders(p.cartOrders), window: t.levers.minutes(p.batchWindowMin) }) },
-    { name: t.levers.slots, saved: m.walked - m.slotted, takes: fill(t.levers.slotsTakes, { swaps: t.levers.swaps(slotting.swaps.length) }) },
-    { name: t.levers.all, saved: m.walked - m.combined, takes: fill(t.levers.allTakes, { share: f.percent((m.walked - m.combined) / m.walked) }) },
+  const u = useUnit(counted);
+  const add = ways(counted.result, p.cartOrders);
+  const carts = {
+    orders: t.levers.orders(p.cartOrders),
+    window: t.levers.minutes(p.batchWindowMin),
+  };
+  const rows = [
+    { name: t.levers.sort, saved: add.sort, takes: add.sort === null ? t.levers.sortNone : [t.levers.sortRules[m.sortRule], t.levers.sortTakes].join(f.gap) },
+    { name: t.levers.order, saved: add.order, takes: nothing ? t.levers.orderDone : [t.levers.orderTakes, ...(add.sort === null ? [] : [t.levers.orderSort])].join(f.gap) },
+    {
+      name: t.levers.carts,
+      saved: add.carts,
+      takes: !batching.available
+        ? t.levers[batching.reason === "no-clock" ? "cartsClock" : "cartsNone"]
+        : p.cartOrders === 1
+          ? fill(t.levers.cartsOne, carts)
+          : [fill(t.levers.cartsTakes, carts), ...(p.batchWindowMin > 60 ? [t.levers.cartsWait(p.batchWindowMin)] : [])].join(f.gap),
+    },
+    { name: t.levers.slots, saved: add.slots, takes: add.slots === null ? t.levers.none : [fill(t.levers.slotsTakes, { swaps: t.levers.swaps(slotting.swaps.length) }), ...(slotting.cut ? [t.levers.cut] : [])].join(f.gap) },
+    { name: t.levers.all, saved: add.all, takes: fill(t.levers.allTakes, { ways: t.levers.allOf[m.combinedUses], share: f.percent(add.all / m.walked) }) },
   ].map((l) => {
     // No order numbers: the row says so, and gives no number that would contradict it.
     if (l.saved === null) return { ...l, q: null, sign: "", money: "" };
-    return { ...l, q: f.metres(l.saved, "km"), sign: Math.round(l.saved / 100) > 0 ? "−" : "", money: t.report.perDay(f.sum(worth(l.saved, counts.days, a).perDay, a.currency)) };
+    return { ...l, q: u.q(l.saved), sign: Math.round(l.saved / u.grain) > 0 ? "−" : "", money: t.report.perDay(f.sum(worth(l.saved, counts.days, a).perDay, a.currency)) };
   });
-  const moneyLine = fill(counts.days > 1 ? t.verdict.moneyDays : t.verdict.money, {
+  const moneyLine = fill(moneyText(t, counts), {
     hours: f.duration(w.seconds),
     speed: `${f.plain(a.speed)}${NB}${f.units.speed}`,
     money: f.sum(w.perDay, a.currency),
@@ -49,20 +66,24 @@ function useFacts(counted: Counted) {
     year: f.about(w.perYear, a.currency),
     days: t.verdict.workdays(a.days),
   });
-  const [walked, less] = [f.metres(m.walked), f.metres(wasted)];
+  const [walked, less] = u.unit === "m" ? [u.q(m.walked), u.q(wasted)] : [f.metres(m.walked), f.metres(wasted)];
   const first = nothing ? t.verdict.noneTitle(counts.days) : t.verdict.walked(counts.days);
   const second = nothing ? (wasted < 0.5 ? t.verdict.noneZero : t.verdict.noneSize) : fill(over < CLOSE ? t.verdict.close : t.verdict.wasted, { over: f.percent(Math.max(over, 0.001)) });
-  return { walked, less, red: !nothing && over >= CLOSE, first, second, nothing, ways, moneyLine, counts };
+  return { walked, less, red: !nothing && over >= CLOSE, first, second, nothing, ways: rows, moneyLine, counts };
 }
 
-/** Width of the text on an A4 sheet, CSS pixels. */
+/** Width of the text on an A4 sheet, CSS pixels, and what the table takes of it. */
 const SHEET = 695;
+const TABLE = 215;
+const GAP = 28;
 /** Height of everything on the printed page but the plan and the doubts, mm. */
-const TEXT = { en: 195, ru: 203, uz: 203, zh: 182 };
+const TEXT = { en: 187, ru: 204, uz: 200, zh: 175 };
 /** What the margins leave of the sheet's height, mm. */
 const A4 = 275;
 const LETTER = 257;
-const planFor = (mm: number) => Math.round((Math.max(30, Math.min(85, mm)) / 25.4) * 96);
+/** The table beside the plan is this high, mm, so a lower plan saves nothing. */
+const LEAST = 41;
+const planFor = (mm: number) => Math.round((Math.max(LEAST, Math.min(85, mm)) / 25.4) * 96);
 
 /** The plan drawn for the size it is shown at, so its labels keep theirs. */
 function useStill(counted: Counted, width: number | undefined, maxHeight?: number) {
@@ -99,7 +120,7 @@ export function Report({ counted }: { counted: Counted }) {
   const { t, f } = useT();
   const show = useStore((s) => s.show);
   const facts = useFacts(counted);
-  const log = useLogName()!;
+  const log = useLogName(true)!;
   const proven = useProven(counted);
   const sizes = useSizes(counted);
   const doubt = useDoubts();
@@ -115,16 +136,18 @@ export function Report({ counted }: { counted: Counted }) {
     addEventListener("resize", measure);
     return () => removeEventListener("resize", measure);
   }, []);
-  const onScreen = useStill(counted, width);
+  const wide = width !== undefined && width >= 560;
+  const onScreen = useStill(counted, wide ? width - TABLE - GAP : width, wide ? 380 : undefined);
 
-  const lost = counted.lost / counted.opened.rows > MANY_LOST ? t.verdict.skipped(counted.lost, counted.opened.rows) : null;
+  const skipped = unread(counted);
+  const lost = skipped / counted.opened.rows > MANY_LOST ? t.verdict.skipped(skipped, counted.opened.rows) : null;
   const notes = [...(lost ? [lost] : []), ...main(counted.doubts, lost !== null).map(doubt)];
   // An image can't take "what is left" on a printed page, so the lines above and below it are counted here.
-  const text = TEXT[f.lang] + notes.reduce((mm, n) => mm + 5.3 * Math.ceil(n.length / (f.lang === "zh" ? 45 : 78)), 0);
-  const room = `max(30mm, 100vh - ${text}mm)`;
+  const text = TEXT[f.lang] + notes.reduce((mm, n) => mm + 0.6 + 4.3 * Math.ceil(n.length / (f.lang === "zh" ? 50 : 92)), 0);
+  const room = `max(${LEAST}mm, 100vh - ${text}mm)`;
   // One drawing for each paper size, so that its labels print at their own size.
-  const onA4 = useStill(counted, SHEET, planFor(A4 - text));
-  const onLetter = useStill(counted, SHEET, planFor(LETTER - text));
+  const onA4 = useStill(counted, SHEET - TABLE - GAP, planFor(A4 - text));
+  const onLetter = useStill(counted, SHEET - TABLE - GAP, planFor(LETTER - text));
   const plain = { walked: facts.walked.text, wasted: facts.less.text };
   const verdict = [
     `Qadam. ${f.list([log.name, ...(log.when ? [log.when] : [])])}`,
@@ -142,7 +165,7 @@ export function Report({ counted }: { counted: Counted }) {
   ].join("\n");
 
   useEffect(() => {
-    if (!copied) return;
+    if (copied !== "yes") return;
     const id = setTimeout(() => setCopied(null), 2200);
     return () => clearTimeout(id);
   }, [copied]);
@@ -155,7 +178,7 @@ export function Report({ counted }: { counted: Counted }) {
 
   const h1 = useRef<HTMLHeadingElement>(null);
   const long = useLong(h1, facts.first + facts.second);
-  const how = [fill(t.counted.walked, { term: t.counted.walkedTerm }), `${fill(t.counted.best, { term: t.counted.bestTerm })}${f.gap}${proven}`, fill(t.counted.wasted, { term: t.counted.wastedTerm }), t.counted.sameLog];
+  const how = [`${fill(t.counted.walked, { term: t.counted.walkedTerm })}${f.gap}${t.counted.atLeast}`, `${fill(t.counted.best, { term: t.counted.bestTerm })}${f.gap}${proven}`, t.counted.sameLog];
 
   return (
     <main className="page-x animate-appear pb-24 pt-4 print:p-0">
@@ -165,7 +188,7 @@ export function Report({ counted }: { counted: Counted }) {
         </Button>
         <span className="grow" />
 
-        <Button className="min-w-40" onClick={() => void copy(verdict).then((ok) => setCopied(ok ? "yes" : "no"))}>
+        <Button variant={framed ? "primary" : "secondary"} className="min-w-40" onClick={() => void copyText(verdict).then((ok) => setCopied(ok ? "yes" : "no"))}>
           <span aria-live="polite">{copied === "yes" ? t.report.copied : t.report.copy}</span>
         </Button>
         {!framed && (
@@ -176,9 +199,12 @@ export function Report({ counted }: { counted: Counted }) {
         )}
         {framed && <p className="basis-full text-sm text-quiet">{t.report.framed}</p>}
         {copied === "no" && (
-          <p className="basis-full text-sm" role="status">
-            {t.report.copyFail}
-          </p>
+          <div className="basis-full">
+            <p className="text-sm" role="status">
+              {t.report.copyFail(/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘C" : "Ctrl+C")}
+            </p>
+            <textarea ref={(el) => (el?.focus(), el?.select())} readOnly aria-label={t.report.copyText} value={verdict} className="mt-2 h-48 w-full rounded-control border border-rule bg-lift p-3 text-sm" />
+          </div>
         )}
       </div>
 
@@ -201,17 +227,22 @@ export function Report({ counted }: { counted: Counted }) {
         </h1>
         <div className="mt-2 grid gap-0.5 text-sm">
           {notes.map((n) => (
-            <p key={n} className="font-medium">
+            <p key={n} className="font-medium print:text-[12px] print:leading-[16px]">
               {n}
             </p>
           ))}
           {!facts.nothing && <p>{facts.moneyLine}</p>}
         </div>
-        <div ref={box} className="mt-3">
-          <img src={onScreen} srcSet={onScreen && `${onScreen} 2x`} alt={facts.nothing ? t.floor.legendPlain : t.floor.legend} className="block w-auto max-w-full print:hidden" />
-          {[onA4, onLetter].map((src, i) => (
-            <img key={i} src={src} srcSet={src && `${src} 2x`} alt="" className={cn("hidden w-auto max-w-full print:max-h-[var(--room)]", i ? "[@media_print_and_(max-height:268mm)]:block" : "[@media_print_and_(min-height:268.1mm)]:block")} style={{ "--room": room } as CSSProperties} />
-          ))}
+        <div ref={box} className={cn("mt-3 print:flex print:gap-7", wide && "flex gap-7")}>
+          <div className="shrink-0">
+            <img src={onScreen} srcSet={onScreen && `${onScreen} 2x`} alt={facts.nothing ? t.floor.legendPlain : t.floor.legend} className="block w-auto max-w-full print:hidden" />
+            {[onA4, onLetter].map((src, i) => (
+              <img key={i} src={src} srcSet={src && `${src} 2x`} alt="" className={cn("hidden w-auto max-w-full print:max-h-[var(--room)]", i ? "[@media_print_and_(max-height:268mm)]:block" : "[@media_print_and_(min-height:268.1mm)]:block")} style={{ "--room": room } as CSSProperties} />
+            ))}
+          </div>
+          <div className={cn("min-w-0 grow print:mt-0", !wide && "mt-4")}>
+            <Places counted={counted} both={false} dense />
+          </div>
         </div>
         <p className="mt-1.5 text-quiet">
           {facts.nothing ? t.floor.legendPlain : t.floor.legend}
@@ -219,7 +250,7 @@ export function Report({ counted }: { counted: Counted }) {
           {sizes}
         </p>
 
-        <h2 className="condensed mt-4 text-lg">{t.levers.title}</h2>
+        <h2 className="condensed mt-4 text-lg print:mt-2.5">{t.levers.title}</h2>
         <p className="text-quiet">{t.levers.note}</p>
         {/* Name and numbers share a baseline: they are cells of one line, and what it takes goes under them. */}
         <div className="mt-1.5">
@@ -235,7 +266,7 @@ export function Report({ counted }: { counted: Counted }) {
           ))}
         </div>
 
-        <div className="mt-3.5 grid gap-x-10 gap-y-4 sm:grid-cols-[1.35fr_1fr]">
+        <div className="mt-3.5 grid gap-x-10 print:mt-2 gap-y-4 sm:grid-cols-[1.45fr_1fr]">
           <div>
             <h3 className="font-semibold">{t.counted.title}</h3>
             <p className="mt-0.5 text-quiet">{how.join(f.gap)}</p>
@@ -251,7 +282,7 @@ export function Report({ counted }: { counted: Counted }) {
             </ul>
           </div>
         </div>
-        <p className="mt-3 text-quiet">{[t.counted.log(c.tours, c.picks, c.pickers, c.locations), made, counted.opened.sample ? t.report.sample : ""].join(f.gap)}</p>
+        <p className="mt-3 text-quiet print:mt-1.5">{[t.counted.log(c.tours, c.picks, c.pickers, c.locations), made, counted.opened.sample ? t.report.sample : ""].join(f.gap)}</p>
       </article>
     </main>
   );
@@ -259,20 +290,3 @@ export function Report({ counted }: { counted: Counted }) {
 
 /** Today by the person's own clock, as the wall-clock time the formatters expect. */
 const localNow = () => Date.now() - new Date().getTimezoneOffset() * 60_000;
-
-async function copy(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    // Older browsers and framed pages: the selection way.
-    const el = document.createElement("textarea");
-    el.value = text;
-    el.style.cssText = "position:fixed;opacity:0";
-    document.body.append(el);
-    el.select();
-    const ok = document.execCommand("copy");
-    el.remove();
-    return ok;
-  }
-}

@@ -9,6 +9,8 @@ export function words(lang: Lang) {
   const pick = (v: number, forms: Forms) => forms[rules.select(v)] ?? forms.other;
   return {
     int: f.int,
+    /** Decimals only when there are any. */
+    plain: f.plain,
     pick,
     n: (v: number, forms: Forms) => `${f.int(v)}\u00a0${pick(v, forms)}`,
   };

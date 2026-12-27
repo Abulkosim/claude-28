@@ -46,8 +46,6 @@ export interface Format {
   sum(v: number, currency: string): string;
   /** A yearly sum to two significant figures: it goes with "about". */
   about(v: number, currency: string): string;
-  /** "143 km" for "up to": whole kilometres from ten up, never rounded up. */
-  upTo(m: number): string;
   /** Share 0..1. One decimal below 10%. 99.7% is never rounded up to "all". */
   percent(share: number): string;
   /** The same with a fixed number of decimals, for a column. */
@@ -57,8 +55,8 @@ export interface Format {
   /** A name and what it is, and things in a row, the way the language writes them. */
   pair(name: string, value: string): string;
   list(items: string[]): string;
-  /** Tue 14 Oct */
-  date(t: number): string;
+  /** Tue 14 Oct, or Tue 14 Oct 2025 */
+  date(t: number, year?: boolean): string;
   /** 14 October 2025 */
   dateLong(t: number): string;
   /** 09:41 */
@@ -69,8 +67,8 @@ export interface Format {
   gap: string;
   /** The full stop after something that was put together from parts. */
   stop: string;
-  /** One day, or the first and the last. */
-  span(t0: number, t1: number): string;
+  /** One day, or the first and the last. With the year when they are in different ones, or when asked. */
+  span(t0: number, t1: number, year?: boolean): string;
 }
 
 const cache = new Map<Lang, Format>();
@@ -88,15 +86,17 @@ export function formatter(lang: Lang): Format {
   const pct0 = nf({ style: "percent", maximumFractionDigits: 0 });
   const pct1 = nf({ style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const day = df({ weekday: "short", day: "numeric", month: "short" });
+  const dayYear = df({ weekday: "short", day: "numeric", month: "short", year: "numeric" });
   const long = df({ day: "numeric", month: "long", year: "numeric" });
   const clock = df({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const money = new Map<string, Intl.NumberFormat>();
 
   const uz = lang === "uz";
-  const date = (t: number) => {
-    if (!uz) return lang === "en" ? day.format(t).replace(",", "") : day.format(t);
+  const date = (t: number, year = false) => {
+    const how = year ? dayYear : day;
+    if (!uz) return lang === "en" ? how.format(t).replace(",", "") : how.format(t).replace(/\s?г\.$/, "");
     const d = new Date(t);
-    return `${UZ_DAYS[d.getUTCDay()]}, ${d.getUTCDate()}-${UZ_MONTHS[d.getUTCMonth()].slice(0, 3)}`;
+    return `${UZ_DAYS[d.getUTCDay()]}, ${d.getUTCDate()}-${UZ_MONTHS[d.getUTCMonth()].slice(0, 3)}${year ? ` ${d.getUTCFullYear()}` : ""}`;
   };
   const dateLong = (t: number) => {
     // "14 октября 2025 г." would end a sentence with two full stops.
@@ -142,7 +142,6 @@ export function formatter(lang: Lang): Format {
     },
     sum: (v, currency) => f.money(Math.abs(v) < 1 ? Math.round(v * 100) / 100 : Math.round(v), currency),
     about: (v, currency) => f.sum(v > 0 ? Number(v.toPrecision(2)) : 0, currency),
-    upTo: (m) => (m >= 10_000 ? int.format(Math.floor(m / 1000)) + NB + units.km : f.metres(m >= 1000 ? Math.floor(m / 100) * 100 : Math.floor(m)).text),
     percent(share) {
       if (share > 0.99 && share < 1) return percent(pct1, Math.floor(share * 1000) / 1000);
       return percent(share > 0 && share < 0.0995 ? pct1 : pct0, share);
@@ -157,7 +156,10 @@ export function formatter(lang: Lang): Format {
     gap: lang === "zh" ? "" : " ",
     stop: lang === "zh" ? "。" : ".",
     time: (t) => clock.format(t),
-    span: (t0, t1) => (sameDay(t0, t1) ? date(t0) : `${date(t0)} – ${date(t1)}`),
+    span(t0, t1, asked) {
+      const year = asked || new Date(t0).getUTCFullYear() !== new Date(t1).getUTCFullYear();
+      return sameDay(t0, t1) ? date(t0, year) : `${date(t0, year)} – ${date(t1, year)}`;
+    },
   };
   cache.set(lang, f);
   return f;
@@ -167,6 +169,15 @@ const zero = (v: number) => (Object.is(v, -0) ? 0 : v);
 
 const DAY = 86_400_000;
 export const sameDay = (a: number, b: number) => Math.floor(a / DAY) === Math.floor(b / DAY);
+
+/** A moment of the replay as the log knows it. The replay starts at the door, before the first pick: near midnight that is the day before. */
+export const withinLog = (t: number, first: number, last: number) => Math.min(last, Math.max(first, t));
+
+/** A number a person typed, put between the limits, and which limit it hit. */
+export function limited(v: number, min: number, max: number): { value: number; hit: "most" | "least" | null } {
+  const exact = Math.round(v * 1e6) / 1e6;
+  return { value: Math.min(max, Math.max(min, exact)), hit: exact > max ? "most" : exact < min ? "least" : null };
+}
 
 /** What a person typed. Takes "1.2", "1,2", "12 000", "1,204.7", "1.204,7". null when it isn't a number. */
 export function parseNumber(text: string): number | null {

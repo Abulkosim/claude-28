@@ -3,7 +3,7 @@
  * the page itself where workers are blocked. Knows nothing of screens.
  */
 import { audit } from "../engine/audit";
-import { guessColumns, guessLocationPattern, locationValues, prepare, resultDoubts, ReadError, readTable, splitLocation } from "../engine/ingest/index";
+import { guessColumns, guessLocationPattern, locationValues, prepare, rowKinds, resultDoubts, ReadError, readTable, splitLocation } from "../engine/ingest/index";
 import { SAMPLE } from "../engine/synth";
 import { DEFAULT_FLOOR, type AuditParams, type AuditResult, type ColumnMapping, type LocationPattern, type Progress, type Table, type TokenRole } from "../engine/types";
 import { ReadFailure, type Dates, type OnWork, type Opened, type Preview, type Settings, type Source, type Tally } from "./seam";
@@ -46,7 +46,7 @@ export async function open(source: Source, onWork: OnWork): Promise<Opened> {
     samples: table.headers.map((_, c) => someValues(table, c)),
     confidence,
     sheets: table.meta.sheets ?? [],
-    settings: { mapping, pattern: guessLocationPattern(locationValues(table, mapping)), floor: source.file ? DEFAULT_FLOOR : SAMPLE.floor, monthFirst: false },
+    settings: { mapping, pattern: guessLocationPattern(locationValues(table, mapping)), floor: source.file ? DEFAULT_FLOOR : SAMPLE.floor, trips: { rule: "auto" }, monthFirst: false },
   };
 }
 
@@ -115,11 +115,11 @@ function datesOf(table: Table, { mapping, monthFirst: flipped }: Settings, forma
 async function read(source: Source, settings: Settings) {
   const raw = await tableOf(source);
   const table = settings.monthFirst ? monthFirst(raw, settings.mapping) : raw;
-  return { raw, table, ...prepare(table, settings.mapping, settings.pattern, settings.floor) };
+  return { raw, table, ...prepare(table, settings.mapping, settings.pattern, settings.floor, settings.trips) };
 }
 
 export async function preview(source: Source, settings: Settings): Promise<Preview> {
-  const { raw, table, picks, tours, floor, issues, timeFormat, doubts, noClock } = await read(source, settings);
+  const { raw, table, picks, tours, trips, floor, issues, timeFormat, doubts, noClock } = await read(source, settings);
   let from = Infinity;
   let to = -Infinity;
   for (const p of picks) {
@@ -137,6 +137,8 @@ export async function preview(source: Source, settings: Settings): Promise<Previ
     dates: datesOf(raw, settings, timeFormat),
     doubts,
     noClock,
+    kinds: rowKinds(raw, settings.mapping),
+    trips,
   };
 }
 
@@ -144,17 +146,16 @@ export async function preview(source: Source, settings: Settings): Promise<Previ
 let last: { key: string; result: AuditResult } | null = null;
 
 export async function count(source: Source, settings: Settings, params: AuditParams, onWork: OnWork): Promise<Tally> {
-  const { raw, picks, tours, floor, issues, doubts, noClock } = await read(source, settings);
+  const { raw, picks, tours, trips, floor, issues, doubts, noClock } = await read(source, settings);
   if (!picks.length) throw new Error("no picks");
   const input = { layout: floor.layout, stops: floor.stops, picks, tours, params, noClock };
-  const key = JSON.stringify([source.id, source.sheet, settings.mapping, settings.pattern.split, settings.pattern.roles, settings.floor, settings.monthFirst]);
+  const key = JSON.stringify([source.id, source.sheet, settings.mapping, settings.pattern.split, settings.pattern.roles, settings.floor, settings.trips, settings.monthFirst]);
   const onProgress = (p: Progress) => {
-    // The engine brackets a stage with 0/1 and 1/1, and closes the swaps at the limit even when fewer were found.
-    if (p.total <= 1 && p.stage !== "routes") return;
-    if (p.stage === "slotting" && p.done === p.total) return;
+    // Every start is passed on, so the page says what goes on now. The engine closes a step with 1/1, and the swaps at the limit even when fewer were found.
+    if (p.done > 0 && p.stage !== "routes" && (p.total <= 1 || (p.stage === "slotting" && p.done === p.total))) return;
     onWork(p);
   };
   const result = audit(input, onProgress, last?.key === key ? last.result : undefined);
   last = { key, result };
-  return { settings, input, result, aisleNames: floor.aisleNames, issues, unknown: floor.unknown, lost: Math.max(0, raw.meta.totalRows - picks.length), doubts: [...doubts, ...resultDoubts(result)], noClock };
+  return { settings, input, result, aisleNames: floor.aisleNames, issues, unknown: floor.unknown, lost: Math.max(0, raw.meta.totalRows - picks.length), doubts: [...doubts, ...resultDoubts(result)], noClock, trips };
 }

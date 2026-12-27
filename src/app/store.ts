@@ -64,6 +64,8 @@ interface State {
   setTrip(trip: number | null): void;
   setDialog(dialog: State["dialog"]): void;
   show(screen: "verdict" | "report" | "check"): void;
+  /** The report and back, only from the two screens that have a button for it. */
+  toggleReport(): void;
 }
 
 /** Only the newest job may write to the store. */
@@ -203,6 +205,8 @@ export const useStore = create<State>((set, get) => {
       const { mapping: was } = settings;
       // The order of day and month belongs to the column it was asked about.
       if (patch.mapping && (patch.mapping.time !== was.time || patch.mapping.date !== was.date)) next.monthFirst = false;
+      // A rule was chosen for the columns it was chosen with.
+      if (patch.mapping && (["tour", "order", "picker"] as const).some((r) => patch.mapping![r] !== was[r])) next.trips = { rule: "auto" };
       set({ settings: next });
       if (patch.mapping && hasLocation(patch.mapping) && locationColumns(patch.mapping).join() !== locationColumns(was).join()) {
         const mapping = patch.mapping;
@@ -276,6 +280,11 @@ export const useStore = create<State>((set, get) => {
     setView: (view) => set({ view }),
     setTrip: (trip) => set({ trip }),
     setDialog: (dialog) => set({ dialog }),
+    toggleReport() {
+      const { screen, show } = get();
+      if (screen === "verdict") show("report");
+      else if (screen === "report") show("verdict");
+    },
     show(screen) {
       const s = get();
       if (screen === "check" ? !s.opened : !s.counted) return;

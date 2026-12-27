@@ -1,18 +1,20 @@
 import type { ReactNode } from "react";
+import { unread } from "../cause";
 import type { Counted } from "../data";
 import { fill, Rich, useT } from "../i18n";
-import { CLOSE, MANY_LOST, NOTHING, worth } from "../money";
+import { CLOSE, MANY_LOST, moneyText, NOTHING, worth } from "../money";
 import { pageTop, quickScroll } from "../scroll";
 import { useStore, type View } from "../store";
 import { Button } from "../ui/button";
 import { Segmented } from "../ui/toggle-group";
-import { DoubtLines, main } from "./doubts";
+import { DoubtLines } from "./doubts";
 import { HowCounted } from "./how-counted";
 import { Levers } from "./levers";
-import { AssumeFields, Editable, Qty, useAssumptions } from "./parts";
+import { AssumeFields, Editable, Qty, useAssumptions, useUnit } from "./parts";
 import { Pickers } from "./pickers";
 import { Stage } from "./stage";
 import { Trips } from "./trips";
+import { main } from "./trust";
 
 export function Verdict({ counted }: { counted: Counted }) {
   return (
@@ -46,26 +48,30 @@ function Sentence({ counted }: { counted: Counted }) {
   const view = useStore((s) => s.view);
   const setView = useStore((s) => s.setView);
   const { metres, counts } = counted.result;
+  const { q } = useUnit(counted);
+  // The waste of a long walk can be short, so in the headline it picks its own unit.
+  const head = (m: number) => (metres.walked < 2000 ? q(m) : f.metres(m));
   const wasted = metres.walked - metres.best;
   const over = metres.best > 0 ? wasted / metres.best : 0;
   const close = over < CLOSE;
   const nothing = wasted < NOTHING;
   const w = worth(wasted, counts.days, a);
   const saved = metres.walked - metres.combined;
-  const { lost, opened } = counted;
+  const { opened } = counted;
+  const lost = unread(counted);
   const many = lost / opened.rows > MANY_LOST;
 
   return (
-    <div data-headline className="grid gap-x-12 pt-4 sm:pt-6 lg:grid-cols-[minmax(0,1fr)_auto]">
+    <div data-headline className="grid gap-x-12 pt-4 lg:grid-cols-[minmax(0,1fr)_auto]">
       <h1 className="verdict max-sm:text-wrap sm:text-balance">
-        {nothing ? t.verdict.noneTitle(counts.days) : <Rich text={t.verdict.walked(counts.days)} parts={{ walked: <Qty q={f.metres(metres.walked)} /> }} />}
+        {nothing ? t.verdict.noneTitle(counts.days) : <Rich text={t.verdict.walked(counts.days)} parts={{ walked: <Qty q={head(metres.walked)} /> }} />}
         <span className="block">
           {nothing ? (
-            <Rich text={wasted < 0.5 ? t.verdict.noneZero : t.verdict.noneSize} parts={{ walked: <Qty q={f.metres(metres.walked)} />, wasted: <Qty q={f.metres(wasted)} /> }} />
+            <Rich text={wasted < 0.5 ? t.verdict.noneZero : t.verdict.noneSize} parts={{ walked: <Qty q={head(metres.walked)} />, wasted: <Qty q={head(wasted)} /> }} />
           ) : close ? (
             <Rich text={t.verdict.close} parts={{ over: f.percent(Math.max(over, 0.001)) }} />
           ) : (
-            <Rich text={t.verdict.wasted} parts={{ wasted: <Qty q={f.metres(wasted)} className="text-waste" /> }} />
+            <Rich text={t.verdict.wasted} parts={{ wasted: <Qty q={head(wasted)} className="text-waste" /> }} />
           )}
         </span>
       </h1>
@@ -81,7 +87,7 @@ function Sentence({ counted }: { counted: Counted }) {
         {!nothing && (
           <p>
             <Rich
-              text={counts.days > 1 ? t.verdict.moneyDays : t.verdict.money}
+              text={moneyText(t, counts)}
               parts={{
                 hours: <span className="whitespace-nowrap font-medium text-ink">{f.duration(w.seconds)}</span>,
                 speed: (
@@ -107,11 +113,9 @@ function Sentence({ counted }: { counted: Counted }) {
         )}
         {saved - wasted > 100 && (
           <p>
-            <Jump to="ways">{fill(nothing ? t.verdict.moreNone : t.verdict.more, { saved: f.upTo(saved) })}</Jump>
+            <Jump to="ways">{fill(nothing ? t.verdict.moreNone : t.verdict.more, { saved: q(saved).text })}</Jump>
           </p>
         )}
-        {/* On a phone this waits under the floor, so that the floor starts on the first screen. */}
-        {opened.sample && <p className="text-sm max-sm:hidden">{t.verdict.what}</p>}
       </div>
       {!nothing && (
         <Segmented<View>

@@ -1,6 +1,6 @@
 import { Minus, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { parseNumber } from "../format";
+import { limited, parseNumber } from "../format";
 import { useT } from "../i18n";
 import { cn } from "./cn";
 
@@ -23,23 +23,26 @@ export function NumberField({ value, onChange, min, max, step, label, unit, id, 
   const show = (v: number) => f.plain(v);
   const [draft, setDraft] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
-  /** What was typed could not stand, so the field says what can. */
-  const [refused, setRefused] = useState(false);
-  const clamp = (v: number) => Math.min(max, Math.max(min, Math.round(v * 1e6) / 1e6));
+  const clamp = (v: number) => limited(v, min, max).value;
+  /** The limit that was hit. It is said while the number is typed, and stays after it was put right. */
+  const [hit, setHit] = useState<"most" | "least" | null>(null);
+  const typed = draft === null ? null : parseNumber(draft);
+  const said = draft === null ? hit : typed === null ? null : limited(typed, min, max).hit;
+  const limit = (v: number) => (unit ? `${show(v)}\u00a0${unit}` : show(v));
 
   useEffect(() => setDraft(null), [value]);
 
   const nudge = (dir: number) => {
     const from = draft === null ? value : (parseNumber(draft) ?? value);
     setDraft(null);
-    setRefused(false);
+    setHit(null);
     onChange(clamp(from + dir * step));
   };
   const commit = () => {
     if (draft === null) return;
     const v = parseNumber(draft);
     setDraft(null);
-    setRefused(v === null || clamp(v) !== Math.round(v * 1e6) / 1e6);
+    setHit(v === null ? null : limited(v, min, max).hit);
     if (v !== null) onChange(clamp(v));
   };
   const onKey = (e: KeyboardEvent) => {
@@ -82,7 +85,7 @@ export function NumberField({ value, onChange, min, max, step, label, unit, id, 
           onFocus={(e) => e.currentTarget.select()}
           onChange={(e) => {
             setDraft(e.target.value);
-            setRefused(false);
+            setHit(null);
           }}
           onBlur={commit}
           onKeyDown={onKey}
@@ -94,8 +97,8 @@ export function NumberField({ value, onChange, min, max, step, label, unit, id, 
         <Plus />
       </button>
     </span>
-    <span role="status" className={cn("text-right text-xs", !refused && "sr-only")}>
-      {refused && t.ui.range(show(min), show(max))}
+    <span role="status" className={cn("text-right text-xs", !said && "sr-only")}>
+      {said && t.ui[said](limit(said === "most" ? max : min))}
     </span>
     </span>
   );

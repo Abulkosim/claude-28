@@ -1,5 +1,5 @@
 /** What passes between the screens and the engine. Types, and the two errors. */
-import type { AuditInput, AuditResult, ColumnGuess, ColumnMapping, Doubt, FloorBuild, FloorParams, Issue, LocationPattern, Progress, SheetInfo } from "../engine/types";
+import type { AuditInput, AuditResult, ColumnGuess, ColumnMapping, Doubt, FloorBuild, FloorParams, Issue, LocationPattern, Progress, RowKinds, SheetInfo, TourOptions, TripSummary } from "../engine/types";
 import type { Shift } from "../floor";
 
 export type { Doubt };
@@ -9,6 +9,8 @@ export interface Settings {
   mapping: ColumnMapping;
   pattern: LocationPattern;
   floor: FloorParams;
+  /** What makes a trip. "auto" lets the reader choose. */
+  trips: Pick<TourOptions, "rule" | "gapMin">;
   /** 03/04/2026 is the 4th of March. Only matters when the file itself can't settle it. */
   monthFirst: boolean;
 }
@@ -53,6 +55,9 @@ export interface Preview {
   doubts: Doubt[];
   /** The times are only the order of the rows. */
   noClock: boolean;
+  /** Columns that say what kind of row each one is. */
+  kinds: RowKinds[];
+  trips: TripSummary;
 }
 
 export interface Counted {
@@ -69,6 +74,7 @@ export interface Counted {
   /** What still holds after the count, those the person counted with first. */
   doubts: Doubt[];
   noClock: boolean;
+  trips: TripSummary;
 }
 
 export type Work = { stage: "reading"; done: number; total: number } | Progress;

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_PARAMS } from "../engine/types";
-import { sortSaves } from "./money";
+import { sortSaves, ways } from "./money";
 import * as reader from "./reader";
 import type { Opened, Settings, Source } from "./seam";
 
@@ -36,7 +36,7 @@ describe("the files a person drops", () => {
       const { result } = await count(s, await open(s));
       return [sortSaves(result.metres), result.metres.walked - result.metres.best].map((v) => v && Math.round(v / 100) / 10);
     };
-    expect(await sorted("split-columns.csv")).toEqual([2.1, 3.9]);
+    expect(await sorted("split-columns.csv")).toEqual([2, 3.9]);
     expect((await sorted("already-good.csv"))[0]).toBeNull();
   });
   it("counts every row that is not in the numbers", async () => {
@@ -66,6 +66,26 @@ describe("the files a person drops", () => {
     expect(await code(open(fixture("empty.csv")))).toBe("empty");
     expect(await code(open(text("web.xls", "<html><table><tr><td>1</td></tr></table></html>")))).toBe("html");
     expect(await code(open(text("bare.csv", "time,location\n")))).toBe("no-rows");
+  });
+});
+
+describe("what is said while it counts", () => {
+  it("names each step as it starts, before there is anything to count", async () => {
+    const s = fixture("sklad-smena.csv");
+    const o = await open(s);
+    const seen: string[] = [];
+    await reader.count({ ...s, id: "steps" }, o.settings, DEFAULT_PARAMS, (at) => seen.push(`${at.stage} ${at.done}`));
+    const starts = ["routes", "batching", "slotting", "combined"].map((k) => seen.findIndex((x) => x.startsWith(k)));
+    expect(starts).toEqual([...starts].sort((a, b) => a - b));
+    expect(starts.every((i) => i >= 0)).toBe(true);
+    expect(starts.map((i) => seen[i].split(" ")[1])).toEqual(["0", "0", "0", "0"]);
+    expect(seen).not.toContain("slotting 40");
+  });
+  it("gives a list of swaps that adds up to the row above it", async () => {
+    const s: Source = { id: "sample", file: null };
+    const { result: r } = await count(s, await open(s));
+    const sum = r.slotting.swaps.reduce((n, x) => n + x.gain, 0);
+    expect(ways(r, 4).slots).toBeCloseTo(sum, 3);
   });
 });
 

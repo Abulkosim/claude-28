@@ -47,7 +47,8 @@ export function Header() {
   );
 
   return (
-    <header className="page-x flex h-16 items-center gap-x-4 sm:h-[68px]">
+    <header className="page-x">
+    <div className="flex h-16 items-center gap-x-4 sm:h-[68px]">
       <button
         type="button"
         onClick={() => {
@@ -61,7 +62,7 @@ export function Header() {
         Qadam
       </button>
       <p className="flex min-w-0 grow items-baseline text-sm text-quiet" title={name ? [name, when].filter(Boolean).join(", ") : undefined}>
-        {name && <span className="truncate">{name}</span>}
+        {name && <span className={cn("truncate", sample && "max-sm:hidden")}>{name}</span>}
         {sample && <span className="shrink-0 whitespace-nowrap max-sm:hidden">{log?.sep}{t.header.sampleNote}</span>}
         {when && <span className="shrink-0 whitespace-nowrap max-sm:hidden">{log?.sep}{when}</span>}
       </p>
@@ -127,6 +128,9 @@ export function Header() {
           </Button>
         )}
       </div>
+    </div>
+      {/* On a phone there is no room for it beside the buttons, and it has to be read. */}
+      {sample && <p className="-mt-2 text-sm text-quiet sm:hidden">{[name, t.header.sampleNote, ...(when ? [when] : [])].join(log?.sep)}</p>}
     </header>
   );
 }

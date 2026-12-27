@@ -16,7 +16,7 @@ export function Working() {
   const counted = useStore((s) => s.counted);
   const cancel = useStore((s) => s.cancel);
   const preview = useStore((s) => s.preview);
-  const line = !at ? (file ? fill(t.work.opening, { file }) : "") : at.stage === "reading" ? t.work.reading(at.done) : at.stage === "slotting" ? t.work.slotting(at.done) : t.work[at.stage](at.done, at.total);
+  const line = !at ? (file ? fill(t.work.opening, { file }) : "") : at.stage === "reading" ? t.work.reading(at.done) : at.stage === "slotting" ? t.work.slotting(at.done) : at.done === 0 || at.total <= 1 ? t.work.start[at.stage] : t.work[at.stage](at.done, at.total);
   const counting = at !== null && at.stage !== "reading";
   let share = 0;
   if (counting) {

@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { hasDates, type Counted } from "../data";
 import { useT } from "../i18n";
 import { useKeys } from "../keys";
+import { NOTHING } from "../money";
 import { showFloor } from "../scroll";
 import { useStore } from "../store";
 import { Button } from "../ui/button";
@@ -18,6 +19,7 @@ export function Trips({ counted }: { counted: Counted }) {
   const { input, result, noClock } = counted;
   const chosen = useStore((s) => s.trip);
   const setTrip = useStore((s) => s.setTrip);
+  const nothing = result.metres.walked - result.metres.best < NOTHING;
   const [sort, setSort] = useState<{ by: Column; down: boolean }>({ by: "wasted", down: true });
   const [shown, setShown] = useState(FIRST);
   /** The row the keyboard is on: a position in the list, not a trip. */
@@ -61,8 +63,7 @@ export function Trips({ counted }: { counted: Counted }) {
     showFloor(() => setTrip(i));
   };
   useKeys({
-    j: () => go(at + 1),
-    k: () => go(at - 1),
+    ...(nothing ? {} : { j: () => go(at + 1), k: () => go(at - 1) }),
     Escape: () => setTrip(null),
   });
   const onKey = (e: KeyboardEvent, pos: number) => {
@@ -83,6 +84,8 @@ export function Trips({ counted }: { counted: Counted }) {
   const many = result.counts.days > 1 && hasDates(result.counts.spanStart);
   const wide = "max-sm:hidden";
 
+  // Nothing was wasted, so no trip is worse than another.
+  if (nothing) return null;
   return (
     <Section title={t.trips.title}>
       <Table className="mt-4">

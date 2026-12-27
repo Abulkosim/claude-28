@@ -1,12 +1,12 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Floor, type Counted } from "../data";
 import { fill, Rich, useT } from "../i18n";
-import { NOTHING, sortSaves, worth } from "../money";
+import { NOTHING, ways, worth } from "../money";
 import { useStore } from "../store";
 import { Button } from "../ui/button";
 import { cn } from "../ui/cn";
 import { NumberField } from "../ui/number-field";
-import { Editable, Field, Qty, Section, useAssumptions, useFloorLabels } from "./parts";
+import { Editable, Field, Qty, Section, useAssumptions, useFloorLabels, useUnit } from "./parts";
 
 /** The columns of the ledger, shared by its head and its rows. */
 const COLS = "grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 lg:grid-cols-[minmax(0,1.25fr)_9.5rem_8.5rem_minmax(0,1.35fr)] lg:gap-x-8";
@@ -21,7 +21,10 @@ export function Levers({ counted }: { counted: Counted }) {
   const [open, setOpen] = useState(false);
   const field = "w-36 shrink-0";
   const day = (saved: number) => f.sum(worth(saved, counts.days, a).perDay, a.currency);
-  const sorted = sortSaves(m);
+  const u = useUnit(counted);
+  const adds = ways(counted.result, counted.input.params.cartOrders);
+  const done = m.walked - m.best < NOTHING;
+  const one = params.cartOrders === 1;
 
   const row = (name: string, saved: number | null, takes: ReactNode, opts: { stale?: boolean; total?: boolean; last?: boolean } = {}) => {
     const fade = cn("transition-opacity duration-150", opts.stale && recounting && "opacity-35");
@@ -32,7 +35,7 @@ export function Levers({ counted }: { counted: Counted }) {
         </h3>
         <span role="cell" className={cn("condensed text-right", opts.total ? "text-2xl" : "text-xl", fade)}>
           {/* The head of the column says the unit where there is a head. */}
-          {saved !== null && <Qty q={f.metres(saved, "km")} sign={Math.round(saved / 100) > 0 ? "−" : ""} unitClass="lg:sr-only" />}
+          {saved !== null && <Qty q={u.q(saved)} sign={Math.round(saved / u.grain) > 0 ? "−" : ""} unitClass="lg:sr-only" />}
         </span>
         <span role="cell" className={cn("whitespace-nowrap text-right text-sm max-lg:col-start-2 max-lg:text-quiet lg:text-base", opts.total && "lg:text-lg lg:font-medium", fade)}>
           {saved !== null && (
@@ -55,7 +58,7 @@ export function Levers({ counted }: { counted: Counted }) {
         <div role="row" className={cn(COLS, "border-b border-rule pb-2 text-xs text-quiet max-lg:sr-only")}>
           <span role="columnheader">{t.levers.way}</span>
           <span role="columnheader" className="text-right">
-            {f.inUnit(t.levers.metres, f.units.km)}
+            {f.inUnit(t.levers.metres, u.name)}
           </span>
           <span role="columnheader" className="text-right">
             {t.levers.worth}
@@ -63,34 +66,35 @@ export function Levers({ counted }: { counted: Counted }) {
           <span role="columnheader">{t.levers.takes}</span>
         </div>
 
-        {row(t.levers.sort, sorted, sorted === null ? (m.walked - m.best < NOTHING ? t.levers.orderDone : t.levers.sortNone) : t.levers.sortTakes)}
-        {row(t.levers.order, m.walked - m.best < NOTHING ? null : m.walked - m.best, m.walked - m.best < NOTHING ? t.levers.orderDone : t.levers.orderTakes)}
+        {row(t.levers.sort, adds.sort, adds.sort === null ? t.levers.sortNone : [t.levers.sortRules[m.sortRule], t.levers.sortTakes].join(f.gap))}
+        {row(t.levers.order, adds.order, done ? t.levers.orderDone : [t.levers.orderTakes, ...(adds.sort === null ? [] : [t.levers.orderSort])].join(f.gap))}
 
         {row(
           t.levers.carts,
-          batching.available ? m.walked - m.batched : null,
+          adds.carts,
           batching.available ? (
             <>
               <Rich
-                text={t.levers.cartsTakes}
+                text={one ? t.levers.cartsOne : t.levers.cartsTakes}
                 parts={{
                   orders: (
                     <Editable label={t.levers.ordersField} value={t.levers.orders(params.cartOrders)} say={f.int(params.cartOrders)}>
                       <Field label={t.levers.ordersField}>
-                        <NumberField className={field} label={t.levers.ordersField} value={params.cartOrders} min={1} max={24} step={1} onChange={(v) => setParams({ cartOrders: Math.round(v) })} />
+                        <NumberField className={field} label={t.levers.ordersField} value={params.cartOrders} min={1} max={12} step={1} onChange={(v) => setParams({ cartOrders: Math.round(v) })} />
                       </Field>
                     </Editable>
                   ),
                   window: (
                     <Editable label={t.levers.windowField} value={t.levers.minutes(params.batchWindowMin)} say={`${f.int(params.batchWindowMin)} ${t.levers.minutesUnit}`}>
                       <Field label={t.levers.windowField}>
-                        <NumberField className={field} label={t.levers.windowField} unit={t.levers.minutesUnit} value={params.batchWindowMin} min={5} max={480} step={5} onChange={(v) => setParams({ batchWindowMin: Math.round(v) })} />
+                        <NumberField className={field} label={t.levers.windowField} unit={t.levers.minutesUnit} value={params.batchWindowMin} min={5} max={120} step={5} onChange={(v) => setParams({ batchWindowMin: Math.round(v) })} />
                       </Field>
                     </Editable>
                   ),
                 }}
               />
-              {batching.alreadyBatched && ` ${t.levers.cartsAlready}`}
+              {!one && params.batchWindowMin > 60 && f.gap + t.levers.cartsWait(params.batchWindowMin)}
+              {!one && batching.alreadyBatched && f.gap + t.levers.cartsAlready}
             </>
           ) : (
             t.levers[batching.reason === "no-clock" ? "cartsClock" : "cartsNone"]
@@ -100,7 +104,10 @@ export function Levers({ counted }: { counted: Counted }) {
 
         {row(
           t.levers.slots,
-          m.walked - m.slotted,
+          adds.slots,
+          adds.slots === null && !recounting ? (
+            t.levers.none
+          ) : (
           <>
             <Rich
               text={t.levers.slotsTakes}
@@ -117,18 +124,20 @@ export function Levers({ counted }: { counted: Counted }) {
             <Button variant="text" className="font-normal" aria-expanded={open} aria-controls="swaps" onClick={() => setOpen(!open)}>
               {open ? t.levers.hideSwaps : t.levers.showSwaps}
             </Button>
-          </>,
+            {slotting.cut && !recounting && f.stop + f.gap + t.levers.cut}
+          </>
+          ),
           { stale: true, last: true },
         )}
 
-        {open && (
+        {open && adds.slots !== null && (
           <div id="swaps" className="animate-settle border-t border-rule pb-6 pt-4">
             <p className="max-w-[90ch] text-pretty text-sm text-quiet">{slotting.swaps.length ? [t.levers.swapNote, t.counted.sameLog, ...(slotting.exact === false ? [t.levers.estimates] : [])].join(f.gap) : t.levers.none}</p>
             {slotting.swaps.length > 0 && <Swaps counted={counted} />}
           </div>
         )}
 
-        {row(t.levers.all, m.walked - m.combined, [fill(t.levers.allTakes, { share: f.percent((m.walked - m.combined) / m.walked) }), ...(m.combinedUses === "carts" && slotting.swaps.length ? [t.levers.allCarts] : [])].join(f.gap), { stale: true, total: true })}
+        {row(t.levers.all, adds.all, [fill(t.levers.allTakes, { ways: t.levers.allOf[m.combinedUses], share: f.percent(adds.all / m.walked) }), ...(m.combinedUses === "carts" && slotting.swaps.length ? [t.levers.allCarts] : [])].join(f.gap), { stale: true, total: true })}
       </div>
     </Section>
   );

@@ -100,3 +100,28 @@ it("says that only the first of several files was opened", () => {
   void s().openFile(file("one.csv"), true);
   expect(s().notice).toEqual({ kind: "onlyFirst", file: "one.csv" });
 });
+
+describe("the report shortcut", () => {
+  it("works where the button is, and nowhere else", async () => {
+    await loadSample();
+    s().toggleReport();
+    expect(s().screen).toBe("report");
+    s().toggleReport();
+    expect(s().screen).toBe("verdict");
+    void s().openFile(file());
+    await settle("read", opened(false));
+    await settle("preview", preview);
+    s().toggleReport();
+    expect(s().screen).toBe("check");
+  });
+});
+
+it("goes back to its own guess at the trips when a column they rest on changes", async () => {
+  await loadSample();
+  const mapping = { loc: 1, time: 0, tour: 2, order: 3, picker: 4, qty: 5 };
+  useStore.setState({ settings: { mapping, trips: { rule: "pauses", gapMin: 9 } } as never });
+  s().change({ mapping: { ...mapping, qty: null } as never });
+  expect(s().settings!.trips).toEqual({ rule: "pauses", gapMin: 9 });
+  s().change({ mapping: { ...mapping, tour: null } as never });
+  expect(s().settings!.trips).toEqual({ rule: "auto" });
+});

@@ -3,7 +3,7 @@ import { Floor, hasDates, type Counted, type FloorLabels, type Mark, type Previe
 import { NB, type Quantity } from "../format";
 import { fill, useT, type Dict } from "../i18n";
 import type { FloorParams } from "../../engine/types";
-import { assumed, NOTHING, type Assumptions } from "../money";
+import { assumed, NOTHING, unitFor, type Assumptions } from "../money";
 import { CURRENCIES, useStore } from "../store";
 import { cn } from "../ui/cn";
 import { NumberField } from "../ui/number-field";
@@ -105,19 +105,20 @@ export function Section({ id, title, note, children, className }: { id?: string;
   );
 }
 
-/** How the log on screen is called. */
-export function useLogName() {
+/** How the log on screen is called. On paper the date has its year. */
+export function useLogName(year = false) {
   const { t, f } = useT();
   const c = useStore((s) => s.counted);
   if (!c) return null;
   const { spanStart, spanEnd } = c.result.counts;
-  return { sep: f.lang === "zh" ? "，" : ", ", name: c.opened.sample ? t.header.sampleName : c.opened.fileName, when: c.noClock ? "" : hasDates(spanStart) ? f.span(spanStart, spanEnd) : `${f.time(spanStart)} – ${f.time(spanEnd)}` };
+  return { sep: f.lang === "zh" ? "，" : ", ", name: c.opened.sample ? t.header.sampleName : c.opened.fileName, when: c.noClock ? "" : hasDates(spanStart) ? f.span(spanStart, spanEnd, year) : `${f.time(spanStart)} – ${f.time(spanEnd)}` };
 }
 
 /** The building the metres rest on, in one sentence. */
 export function useSizes(counted: Counted) {
   const { t, f } = useT();
   const p: FloorParams = counted.settings.floor;
+  const { trips } = counted;
   const { crossAisles } = counted.input.layout;
   const m = (v: number) => `${f.plain(v)}${NB}${f.units.m}`;
   const line = fill(t.sizes.line, {
@@ -125,17 +126,18 @@ export function useSizes(counted: Counted) {
       t.sizes.bay(m(p.bayLength)),
       t.sizes.pitch(m(p.aislePitch)),
       typeof p.depot === "number" ? t.sizes.doorAisle(counted.aisleNames[p.depot] ?? String(p.depot + 1)) : t.sizes.door[p.depot],
+      ...(p.oddEvenFacing ? [t.sizes.oddEven] : []),
       ...(p.pairedRacks ? [t.sizes.paired] : []),
       ...(p.crossEvery !== null && crossAisles.length > 2 ? [t.sizes.cross(p.crossEvery)] : []),
+      t.cut.short[trips.rule](counted.opened.headers[counted.settings.mapping.tour ?? -1] ?? "", trips.gapMin ?? 0),
     ]),
   });
-  // Without a trip column every order walks from the door and back, which the reader has to know.
-  const { tour, order } = counted.settings.mapping;
-  return tour === null && order !== null ? `${line}${f.gap}${t.counted.byOrder}` : line;
+  // Every order from the door and back is a guess about the work, which the reader has to know.
+  return trips.rule === "orders" ? `${line}${f.gap}${t.counted.byOrder}` : line;
 }
 
 /** What a cross aisle is called. Index 0 is the front, where the door is. */
-export const crossName = (t: Dict, i: number, count: number) => (i === 0 ? t.floor.front : i === count - 1 ? t.floor.back : t.floor.middle(i));
+export const crossName = (t: Dict, i: number, count: number) => (i === 0 ? t.floor.front : i === count - 1 ? t.floor.back : count === 3 ? t.floor.middleOnly : t.floor.middle(i));
 
 export function useFloorLabels(crossAisles = 2): FloorLabels {
   const { t, f } = useT();
@@ -146,7 +148,7 @@ export function useFloorLabels(crossAisles = 2): FloorLabels {
       door: t.floor.door,
       aisle: t.floor.aisle,
       timesWalked: t.floor.walkedTimes,
-      aisleMetres: (name, walked, extra) => metres(`${t.floor.aisle} ${name}`, walked, extra),
+      aisleMetres: (name, walked, extra) => metres(t.floor.aisleNamed(name), walked, extra),
       crossMetres: (i, walked, extra) => metres(crossName(t, i, crossAisles), walked, extra),
       describe: (d) => {
         if (!d.shift) return [t.check.floor, ...d.marks].join(", ");
@@ -156,6 +158,13 @@ export function useFloorLabels(crossAisles = 2): FloorLabels {
     };
   }, [t, f, crossAisles]);
 }
+
+/** The unit of every table and counter for one log. */
+export const useUnit = (counted: Counted) => {
+  const { f } = useT();
+  const unit = unitFor(counted.result.metres.walked);
+  return { unit, name: f.units[unit], grain: unit === "km" ? 100 : 1, q: (m: number) => f.metres(m, unit) };
+};
 
 /** The empty plan, as far as the file has told us. */
 export function Plan({ floor, marks, className, maxHeight, onHoverAisle }: { floor: Pick<Preview["floor"], "layout" | "stops" | "aisleNames">; marks?: Mark[]; className?: string; maxHeight?: number; onHoverAisle?: (aisle: number | null) => void }) {

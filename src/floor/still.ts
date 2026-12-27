@@ -9,12 +9,20 @@ import { Bands } from "./bands";
 /** A still image of the finished exposure for the printed report. `width` is in CSS pixels; the picture has twice as many. */
 export function renderStill(
   shift: Shift,
-  opts: { view: "walked" | "best"; width: number; theme: "day" | "night"; aisleNames?: string[]; labels: FloorLabels },
+  opts: {
+    view: "walked" | "best";
+    width: number;
+    /** Tallest the picture may be, in CSS pixels. The plan shrinks to fit, as on the page. */
+    maxHeight?: number;
+    theme: "day" | "night";
+    aisleNames?: string[];
+    labels: FloorLabels;
+  },
 ): string {
   const { view, width, aisleNames, labels } = opts;
   const theme = THEMES[opts.theme];
   const font = readFont(document.documentElement);
-  const p = project(shift.layout, width, 2, textWidths(aisleNames, labels.door, font));
+  const p = project(shift.layout, width, 2, { maxHeight: opts.maxHeight, ...textWidths(aisleNames, labels.door, font) });
   const canvas = document.createElement("canvas");
   canvas.width = p.w;
   canvas.height = p.h;

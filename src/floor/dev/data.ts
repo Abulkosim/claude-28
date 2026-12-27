@@ -189,14 +189,15 @@ export function makeCase(c: CaseSpec): Case {
     result: {
       counts: {
         picks: picks.length, tours: tours.length, pickers: c.pickers, orders: order - 1000,
-        skus: codes.length, locations: codes.length, days: 1, spanStart: picks[0].t, spanEnd: picks[picks.length - 1].t,
+        skus: codes.length, locations: codes.length, days: 1, dropped: 0, spanStart: picks[0].t, spanEnd: picks[picks.length - 1].t,
       },
-      metres: { walked: total((r) => r.walked), sShape: total((r) => r.sShape), best, batched: best, slotted: best, combined: best },
+      metres: { walked: total((r) => r.walked), sShape: total((r) => r.sShape), best, batched: best, slotted: best, combined: best, combinedUses: "none" },
       exactShare: 0,
       tours: results,
       batching: { tours: [], available: false, alreadyBatched: true },
-      slotting: { swaps: [], curve: [best], stops },
+      slotting: { swaps: [], curve: [best], stops, exact: true },
       pickers: [],
+      params: DEFAULT_PARAMS,
       ms: 0,
     },
   };

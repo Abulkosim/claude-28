@@ -18,13 +18,18 @@ export function renderStill(
   const canvas = document.createElement("canvas");
   canvas.width = p.w;
   canvas.height = p.h;
+  const bands = new Bands(shift);
+  const mix = view === "best" ? 1 : 0;
   drawScene(canvas.getContext("2d")!, {
     p,
     theme,
     text: { door: labels.door, aisleNames, font },
     hover: null,
     shift,
-    bands: new Bands(shift).at(Infinity, view === "best" ? 1 : 0, p),
+    bands: bands.at(Infinity, mix, p),
+    ghosts: mix ? bands.ghosts(Infinity, p) : undefined,
+    mix,
+    reveal: 1,
     view,
     focus: 0,
     trip: null,

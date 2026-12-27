@@ -1,4 +1,4 @@
-import { eachActive, finishedAt, type Runs, type Shift } from "./shift";
+import { eachActive, finishedAt, type Lines, type Runs, type Shift } from "./shift";
 
 /**
  * Counts of how often each slot was walked, up to a moment.
@@ -85,4 +85,19 @@ export function cellTally(shift: Shift, view: "walked" | "best"): (t: number) =>
     });
     return out;
   };
+}
+
+/** Metres walked on every line, aisles first and then cross aisles, and the wasted ones of those, which are the red drawn there. */
+export function metresOf(lines: Lines, { needed, waste }: CellCounts): { metres: number[]; wasted: number[] } {
+  const { pos, first, count } = lines;
+  const metres = new Array<number>(count).fill(0);
+  const wasted = new Array<number>(count).fill(0);
+  for (let l = 0; l < count; l++) {
+    for (let i = first[l]; i + 1 < first[l + 1]; i++) {
+      const d = pos[i + 1] - pos[i];
+      metres[l] += (needed[i] + waste[i]) * d;
+      wasted[l] += waste[i] * d;
+    }
+  }
+  return { metres, wasted };
 }

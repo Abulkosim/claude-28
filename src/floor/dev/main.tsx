@@ -10,7 +10,7 @@ import { CASES, makeCase } from "./data";
 import { realCase } from "./real";
 
 // Query: ?case=real|sample|sixty|heavy|small &view=walked|best &t=0..1 &trip=n &theme=day|night|both
-//        &mode=shift|layout|still|bench &play=1 &swap=1
+//        &mode=shift|layout|still|bench &play=1 &swap=1 &tint=1 &max=560
 const q = new URLSearchParams(location.search);
 const theme = q.get("theme") ?? "day";
 if (theme !== "both") document.documentElement.dataset.theme = theme;
@@ -40,6 +40,11 @@ const swapEnds = () => {
   return [far, near].map((stop, i): Mark => ({ stop, label: code(stop), tone: i ? "tape" : "ink" }));
 };
 const marks = q.has("swap") ? swapEnds() : undefined;
+const size = {
+  tint: q.has("tint"),
+  maxHeight: q.has("max") ? Number(q.get("max")) : undefined,
+  onSize: (s: { width: number; height: number }) => Object.assign(window, { floorSizes: [...((window as { floorSizes?: object[] }).floorSizes ?? []), s] }),
+};
 const num: React.CSSProperties = { fontVariantNumeric: "tabular-nums" };
 
 function Player() {
@@ -68,7 +73,7 @@ function Player() {
         <span>{new Date(time).toISOString().slice(11, 16)}</span>
         <label>trip <input id="trip" style={{ width: 60 }} value={trip ?? ""} onChange={(e) => setTrip(e.target.value === "" ? null : Number(e.target.value))} /></label>
       </div>
-      <Floor shift={shift} aisleNames={made.aisleNames} view={view} time={time} selectedTour={trip} labels={labels} marks={marks} marksLinked />
+      <Floor shift={shift} aisleNames={made.aisleNames} view={view} time={time} selectedTour={trip} labels={labels} marks={marks} marksLinked {...size} />
     </>
   );
 }
@@ -94,7 +99,7 @@ function Bench() {
         const a = performance.now();
         const drawn = bands.at(times(i), 0, p);
         const b = performance.now();
-        drawScene(ctx, { p, theme: THEMES.day, text: { door: "Door", aisleNames: made.aisleNames, font: "sans-serif" }, hover: null, shift, bands: drawn, view: "walked", focus: 0, trip: null, time: times(i) });
+        drawScene(ctx, { p, theme: THEMES.day, text: { door: "Door", aisleNames: made.aisleNames, font: "sans-serif" }, hover: null, shift, bands: drawn, view: "walked", focus: 0, mix: 0, reveal: 1, trip: null, time: times(i) });
         const c = performance.now();
         expose.push(b - a);
         draw.push(c - b);
@@ -112,7 +117,7 @@ function Bench() {
     for (let i = 0; i < 20; i++) {
       const s = performance.now();
       const drawn = bands.at(b, 0, p);
-      drawScene(ctx, { p, theme: THEMES.day, text: { door: "Door", aisleNames: made.aisleNames, font: "sans-serif" }, hover: null, shift, bands: drawn, view: "walked", focus: 0, trip: null, time: null });
+      drawScene(ctx, { p, theme: THEMES.day, text: { door: "Door", aisleNames: made.aisleNames, font: "sans-serif" }, hover: null, shift, bands: drawn, view: "walked", focus: 0, mix: 0, reveal: 1, trip: null, time: null });
       ctx.getImageData(0, 0, 1, 1);
       real.push(performance.now() - s);
     }

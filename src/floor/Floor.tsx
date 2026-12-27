@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Layout, Stop } from "../engine/types";
 import { NAME_PX, project, type Projection } from "./project";
 import { drawScene } from "./scene";
-import type { LineMetres, Shift } from "./shift";
+import type { Shift } from "./shift";
 import { readFont, readTheme, type Theme } from "./theme";
 import { layTrip, type TripDrawing } from "./trip";
 import { Bands } from "./bands";
@@ -15,7 +15,8 @@ export interface FloorLabels {
   /**
    * Hover read-out for an aisle the best order enters fewer times: how often it
    * was walked and how many of those were extra, e.g. "walked 312 times, 41
-   * more than the best order needs". Left out, `timesWalked` is used.
+   * more than the best order needs". Left out, `timesWalked` is used. Both are
+   * for the whole shift, so during the replay only the aisle's name is shown.
    */
   timesWalkedExtra?: (n: number, extra: number) => string;
   /**
@@ -23,6 +24,7 @@ export interface FloorLabels {
    * the whole line, e.g. "Aisle I: walked 9.4 km, 1.2 km more than the best
    * order needs". `name` is the aisle's name alone. `extraM` is the red drawn in
    * that aisle: its share of the shift's wasted metres, never negative, and 0 in the best-order view, where `walkedM` is the best order's metres.
+   * During the replay both are the figures so far.
    */
   aisleMetres?: (name: string, walkedM: number, extraM: number) => string;
   /** The same for a cross aisle; 0 is the front one. Left out, cross aisles have no read-out of their own. */
@@ -40,6 +42,8 @@ export interface FloorDescription {
   /** Metres and trips; null when only a layout is drawn. */
   shift: { walked: number; best: number; wasted: number; trips: number } | null;
   stops: number;
+  /** Whether racks are tinted by how much was picked from them. */
+  tint: boolean;
   /** Labels of the marked places, in order. */
   marks: string[];
 }
@@ -58,10 +62,18 @@ export interface FloorProps {
   marks?: Mark[];
   /** Join the first two marks with a dashed line, for the two ends of a swap. */
   marksLinked?: boolean;
+  /** Tint every rack beside a stop by how often it was picked from. Off by default. */
+  tint?: boolean;
+  /** Tallest the drawing may be, CSS pixels. The plan shrinks to fit and keeps to the left. */
+  maxHeight?: number;
+  /** The size the drawing takes, CSS pixels: on the first layout and whenever it changes. */
+  onSize?: (size: { width: number; height: number }) => void;
   onHoverAisle?: (aisle: number | null) => void;
 }
 
 const FADE_MS = 200;
+/** A trip that has just been chosen draws itself, once. */
+const REVEAL_MS = 350;
 /** Smallest target for a finger or pointer on a thin cross aisle, CSS pixels. */
 const REACH = 16;
 
@@ -82,8 +94,8 @@ function describeInEnglish(d: FloorDescription): string {
   const flow =
     d.view === "walked"
       ? `${plan}. Bands along the walkways are as wide as the traffic of ${trips} trips. The shift walked ${km(walked)}; ${km(wasted)} of it, in red, was not needed.`
-      : `${plan}. Bands along the walkways show the same ${trips} trips in the best order: ${km(best)} instead of ${km(walked)}.`;
-  return `${flow} Racks are tinted by how much was picked from them.${marked}`;
+      : `${plan}. Bands along the walkways show the same ${trips} trips in the best order: ${km(best)} instead of ${km(walked)}. A thin line shows the width that was walked.`;
+  return `${flow}${d.tint ? " Racks are tinted by how much was picked from them." : ""}${marked}`;
 }
 
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -116,12 +128,14 @@ export function textWidths(names: string[] | undefined, door: string, font: stri
 }
 
 export function Floor(props: FloorProps) {
-  const { shift, stops, aisleNames, view = "walked", time = null, selectedTour = null, labels, className, marks, marksLinked } = props;
+  const { shift, stops, aisleNames, view = "walked", time = null, selectedTour = null, labels, className, marks, marksLinked, tint = false, maxHeight, onSize } = props;
   const layout = shift?.layout ?? props.layout;
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState<{ w: number; dpr: number } | null>(null);
   const [hover, setHover] = useState<Hover | null>(null);
+  /** What a screen reader is told after a key press. Not kept up during the replay, or it would never stop talking. */
+  const [spoken, setSpoken] = useState<ReactNode>(null);
   const stamp = useThemeStamp();
 
   useLayoutEffect(() => {
@@ -148,8 +162,16 @@ export function Floor(props: FloorProps) {
   );
   const p = useMemo<Projection | null>(() => {
     if (!layout || !size || !look) return null;
-    return project(layout, size.w, size.dpr, textWidths(aisleNames, labels.door, look.font));
-  }, [layout, size, look, aisleNames, labels.door]);
+    return project(layout, size.w, size.dpr, { maxHeight, ...textWidths(aisleNames, labels.door, look.font) });
+  }, [layout, size, look, aisleNames, labels.door, maxHeight]);
+
+  const cssW = p ? p.w / p.dpr : 0;
+  const cssH = p ? p.h / p.dpr : 0;
+  const tell = useRef(onSize);
+  tell.current = onSize;
+  useLayoutEffect(() => {
+    if (cssW) tell.current?.({ width: cssW, height: cssH });
+  }, [cssW, cssH]);
 
   const bands = useMemo(() => (shift ? new Bands(shift) : null), [shift]);
   const chosen = useMemo(
@@ -161,6 +183,7 @@ export function Floor(props: FloorProps) {
   const live = useRef({
     mix: view === "best" ? 1 : 0,
     focus: 0,
+    reveal: 1,
     trip: null as TripDrawing | null,
     frame: 0,
   });
@@ -184,6 +207,10 @@ export function Floor(props: FloorProps) {
         stops: shift ? undefined : stops,
         shift,
         bands: bands?.at(time ?? Infinity, now.mix, p),
+        ghosts: now.mix > 0 && now.focus < 1 ? bands?.ghosts(time ?? Infinity, p) : undefined,
+        tint,
+        mix: now.mix,
+        reveal: 1 - (1 - now.reveal) ** 3,
         view,
         focus: now.focus,
         trip: now.trip,
@@ -195,12 +222,16 @@ export function Floor(props: FloorProps) {
 
     const wantMix = view === "best" ? 1 : 0;
     const wantFocus = chosen ? 1 : 0;
-    if (chosen) now.trip = chosen;
-    const from = { mix: now.mix, focus: now.focus };
+    if (chosen && now.trip !== chosen) {
+      now.trip = chosen;
+      now.reveal = 0;
+    }
+    const settled = () => now.mix === wantMix && now.focus === wantFocus && now.reveal === 1;
     cancelAnimationFrame(now.frame);
-    if ((from.mix === wantMix && from.focus === wantFocus) || calm()) {
+    if (settled() || calm()) {
       now.mix = wantMix;
       now.focus = wantFocus;
+      now.reveal = 1;
       if (!chosen) now.trip = null;
       draw();
       return;
@@ -208,20 +239,27 @@ export function Floor(props: FloorProps) {
     // Fades carry on from wherever they are, at a steady rate, even while `time` redraws every frame.
     let last = performance.now();
     const step = (t: number) => {
-      const d = Math.max(0, t - last) / FADE_MS;
+      const ms = Math.max(0, t - last);
+      const d = ms / FADE_MS;
       last = t;
       const go = (a: number, b: number) => (a < b ? Math.min(b, a + d) : Math.max(b, a - d));
       now.mix = go(now.mix, wantMix);
       now.focus = go(now.focus, wantFocus);
-      const more = now.mix !== wantMix || now.focus !== wantFocus;
+      now.reveal = Math.min(1, now.reveal + ms / REVEAL_MS);
+      const more = !settled();
       if (!more && !chosen) now.trip = null;
       draw();
       if (more) now.frame = requestAnimationFrame(step);
     };
     step(last + 1000 / 60);
     return () => cancelAnimationFrame(now.frame);
-  }, [p, look, shift, bands, chosen, view, time, hover?.aisle, stops, aisleNames, labels.door, marks, marksLinked]);
+  }, [p, look, shift, bands, chosen, view, time, hover?.aisle, stops, aisleNames, labels.door, marks, marksLinked, tint]);
 
+  const show = (next: Hover | null) => {
+    if ((hover?.aisle ?? null) !== (next?.aisle ?? null)) props.onHoverAisle?.(next?.aisle ?? null);
+    setHover(next);
+    setSpoken(null);
+  };
   const point = (e: React.PointerEvent) => {
     if (!p || !layout) return;
     const r = canvas.current!.getBoundingClientRect();
@@ -229,18 +267,51 @@ export function Floor(props: FloorProps) {
     const y = e.clientY - r.top;
     const [u, v] = (p.turned ? [y, x] : [x, y]).map((n) => n * p.dpr);
     const a = Math.round((u - p.aisleEdge(0) - p.aisle / 2) / p.pitch);
-    const inside = a >= 0 && a < layout.aisles;
     const near = Math.max(p.cross, REACH * p.dpr) / 2;
+    const over = (near * 2 - p.cross) / 2;
+    const inside = a >= 0 && a < layout.aisles && v >= Math.min(p.v0, p.v1) - over && v <= Math.max(p.v0, p.v1) + over;
     const c = layout.crossAisles.findIndex((_, i) => Math.abs(v - p.crossEdge(i) - p.cross / 2) <= near);
     const cross = inside && shift && labels.crossMetres && c >= 0 ? c : null;
-    const aisle = inside && cross === null ? a : null;
-    if ((hover?.aisle ?? null) !== aisle) props.onHoverAisle?.(aisle);
-    setHover(inside ? { aisle, cross, x, y } : null);
+    show(inside ? { aisle: cross === null ? a : null, cross, x, y } : null);
   };
-  const leave = () => {
-    if (hover && hover.aisle !== null) props.onHoverAisle?.(null);
-    setHover(null);
+
+  /** Arrow keys walk through the aisles and on to the cross aisles. */
+  const key = (e: React.KeyboardEvent) => {
+    const by = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (!by || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !p || !layout || !shift) return;
+    e.preventDefault();
+    const n = layout.aisles;
+    const count = n + (labels.crossMetres ? layout.crossAisles.length : 0);
+    const at = hover ? (hover.aisle ?? n + hover.cross!) : by > 0 ? -1 : count;
+    const to = Math.min(count - 1, Math.max(0, at + by));
+    const cross = to < n ? null : to - n;
+    const u = cross === null ? p.aisleEdge(to) + p.aisle / 2 : (p.u0 + p.u1) / 2;
+    const v = cross === null ? (p.v0 + p.v1) / 2 : p.crossEdge(cross) + p.cross / 2;
+    const [x, y] = (p.turned ? [v, u] : [u, v]).map((d) => d / p.dpr);
+    const next = { aisle: cross === null ? to : null, cross, x, y };
+    show(next);
+    setSpoken(readOut(next));
   };
+
+  // A finger leaves no hover behind to end, so anything else the person does ends it.
+  const dismiss = useRef(() => {});
+  dismiss.current = () => show(null);
+  const shown = hover !== null;
+  useEffect(() => {
+    if (!shown) return;
+    const clear = () => dismiss.current();
+    const elsewhere = (e: Event) => e.target !== canvas.current && clear();
+    // The space bar starts the replay from anywhere on the page.
+    const typed = (e: KeyboardEvent) => (e.key === "Escape" || e.key === " ") && clear();
+    document.addEventListener("pointerdown", elsewhere, true);
+    document.addEventListener("keydown", typed);
+    window.addEventListener("scroll", clear, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener("pointerdown", elsewhere, true);
+      document.removeEventListener("keydown", typed);
+      window.removeEventListener("scroll", clear, { capture: true });
+    };
+  }, [shown]);
 
   const total = shift?.totals;
   const label = layout
@@ -248,48 +319,47 @@ export function Floor(props: FloorProps) {
         aisles: layout.aisles,
         view,
         stops: stops?.length ?? 0,
+        tint,
         marks: marks?.flatMap((m) => m.label ?? []) ?? [],
         shift: total
           ? { walked: total.walked, best: total.best, wasted: total.walked - total.best, trips: total.trips }
           : null,
       })
     : "";
-  const cssW = p ? p.w / p.dpr : 0;
-  const readOut = () => {
-    if (!hover || !shift) return null;
-    const wasted = (m: LineMetres, i: number) => (view === "walked" ? m.extra[i] : 0);
-    if (hover.cross !== null) {
-      const m = shift.crossMetres;
-      return labels.crossMetres?.(hover.cross, m[view][hover.cross], wasted(m, hover.cross));
-    }
-    if (hover.aisle === null) return null;
-    const a = hover.aisle;
+  const readOut = (h: Hover) => {
+    if (!shift || !bands) return null;
+    const replaying = time !== null && time < shift.span[1];
+    const { aisle, cross } = bands.metres(view, replaying ? time : null);
+    if (h.cross !== null) return labels.crossMetres?.(h.cross, cross.metres[h.cross], cross.wasted[h.cross]);
+    const a = h.aisle!;
     const name = aisleNames?.[a] ?? String(a + 1);
-    if (labels.aisleMetres) return labels.aisleMetres(name, shift.aisleMetres[view][a], wasted(shift.aisleMetres, a));
+    if (labels.aisleMetres) return labels.aisleMetres(name, aisle.metres[a], aisle.wasted[a]);
     const { walked, best } = shift.aisleTraffic;
     const extra = walked[a] - best[a];
+    const times = () =>
+      view === "walked" && extra > 0 && labels.timesWalkedExtra
+        ? labels.timesWalkedExtra(walked[a], extra)
+        : labels.timesWalked(shift.aisleTraffic[view][a]);
     return (
       <>
         <span style={{ fontWeight: 600 }}>
           {labels.aisle} {name}
         </span>
-        ,{" "}
-        {view === "walked" && extra > 0 && labels.timesWalkedExtra
-          ? labels.timesWalkedExtra(walked[a], extra)
-          : labels.timesWalked(shift.aisleTraffic[view][a])}
+        {!replaying && <>, {times()}</>}
       </>
     );
   };
 
-  // Beside the pointer, on the side with more room, and never past the edge of the drawing.
+  // Beside the pointer, on the side with more room, and never past the edge of the page column.
+  const room = size?.w ?? 0;
   const readout = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = readout.current;
     if (!el || !hover) return;
     const wide = el.offsetWidth;
-    const left = hover.x > cssW / 2 ? hover.x - wide - 14 : hover.x + 14;
+    const left = hover.x > room / 2 ? hover.x - wide - 14 : hover.x + 14;
     const above = hover.y - el.offsetHeight - 10;
-    el.style.left = `${Math.round(Math.max(0, Math.min(left, cssW - wide)))}px`;
+    el.style.left = `${Math.round(Math.max(0, Math.min(left, room - wide)))}px`;
     el.style.top = `${Math.round(above < 0 ? hover.y + 14 : above)}px`;
   });
 
@@ -306,8 +376,17 @@ export function Floor(props: FloorProps) {
         style={{ display: "block", width: cssW || "100%", height: p ? p.h / p.dpr : undefined }}
         onPointerMove={point}
         onPointerDown={point}
-        onPointerLeave={(e) => e.pointerType !== "touch" && leave()}
+        onPointerLeave={(e) => e.pointerType !== "touch" && show(null)}
+        tabIndex={shift ? 0 : undefined}
+        onKeyDown={key}
+        onBlur={() => hover && show(null)}
       />
+      <div
+        aria-live="polite"
+        style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)", whiteSpace: "nowrap" }}
+      >
+        {spoken}
+      </div>
       {hover && shift && (
         <div
           ref={readout}
@@ -315,7 +394,7 @@ export function Floor(props: FloorProps) {
           style={{
             position: "absolute",
             width: "max-content",
-            maxWidth: cssW,
+            maxWidth: room,
             padding: "5px 9px",
             borderRadius: 6,
             background: "var(--lift, #F1F2EF)",
@@ -326,7 +405,7 @@ export function Floor(props: FloorProps) {
             pointerEvents: "none",
           }}
         >
-          {readOut()}
+          {readOut(hover)}
         </div>
       )}
     </div>

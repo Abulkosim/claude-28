@@ -4,10 +4,10 @@ import type { AuditInput, AuditResult } from "../engine/types";
 import { CASES, makeCase, type Case } from "./dev/data";
 import { buildShift, runLength, type Runs, type Shift } from "./shift";
 import { cellTally } from "./tally";
-import { Bands, bandWidth } from "./bands";
+import { bandParts, Bands, bandWidth } from "./bands";
 import { bayLength, rackCells } from "./heat";
-import { project } from "./project";
-import { layTrip } from "./trip";
+import { project, rackSplit } from "./project";
+import { layTrip, pathOf } from "./trip";
 import { advance } from "./useReplay";
 
 const specs = {
@@ -235,6 +235,84 @@ describe.each(Object.entries(specs))("%s", (_name, spec) => {
     expect(again.aisleTraffic).toEqual(s.aisleTraffic);
   });
 
+  it("read-outs during the replay give the figures so far, and the whole shift's only at the end", () => {
+    const bands = new Bands(s);
+    const add = (v: number[]) => v.reduce((x, y) => x + y, 0);
+    for (const view of ["walked", "best"] as const) {
+      const end = { aisle: s.aisleMetres, cross: s.crossMetres };
+      for (const t of [null, s.span[1]]) {
+        const all = bands.metres(view, t);
+        for (const kind of ["aisle", "cross"] as const) {
+          all[kind].metres.forEach((m, i) => expect(m).toBeCloseTo(end[kind][view][i], 3));
+          all[kind].wasted.forEach((m, i) => expect(m).toBeCloseTo(view === "best" ? 0 : end[kind].extra[i], 3));
+        }
+      }
+      // Out of order on purpose: the slider goes both ways.
+      for (const share of [0.5, 0.1, 0.8, 0.02]) {
+        const t = s.span[0] + share * (s.span[1] - s.span[0]);
+        const now = bands.metres(view, t);
+        // The same, counted run by run: whole cells behind each picker.
+        const r = s[view];
+        const { pos } = s.lines;
+        const want = new Array<number>(s.lines.count).fill(0);
+        const red = new Array<number>(s.lines.count).fill(0);
+        for (let i = 0; i < r.n; i++) {
+          if (r.t0[i] >= t) continue;
+          const at = pos[r.from[i]] + (pos[r.to[i]] - pos[r.from[i]]) * Math.min(1, (t - r.t0[i]) / (r.t1[i] - r.t0[i]));
+          const dir = Math.sign(r.to[i] - r.from[i]);
+          for (let c = r.from[i]; c !== r.to[i] && (r.t1[i] <= t || (at - pos[c + dir]) * dir >= 0); c += dir) {
+            const d = Math.abs(pos[c + dir] - pos[c]);
+            want[r.line[i]] += d;
+            red[r.line[i]] += d * r.waste[i];
+          }
+        }
+        [...now.aisle.metres, ...now.cross.metres].forEach((m, l) => expect(m).toBeCloseTo(want[l], 3));
+        [...now.aisle.wasted, ...now.cross.wasted].forEach((m, l) => expect(m).toBeCloseTo(red[l], 3));
+        expect(add(now.aisle.metres)).toBeLessThan(add(s.aisleMetres[view]));
+      }
+    }
+  });
+
+  it("keeps a selected route inside the walkways, unbroken, from the door and back to it", () => {
+    const { layout } = c.input;
+    for (const width of [340, 1300]) {
+      const p = project(layout, width, 2, { nameWidth: 16, doorWidth: 28 });
+      const half = (n: number) => n / 2 + 1.01;
+      const inside = (x: number, y: number) => {
+        const [u, v] = p.turned ? [y, x] : [x, y];
+        const near = (edge: number, size: number, at: number) => Math.abs(at - edge - size / 2) <= half(size);
+        return (
+          layout.crossAisles.some((_, i) => near(p.crossEdge(i), p.cross, v)) ||
+          Array.from({ length: layout.aisles }, (_, i) => i).some((i) => near(p.aisleEdge(i), p.aisle, u))
+        );
+      };
+      const [vLo, vHi] = [Math.min(p.v0, p.v1), Math.max(p.v0, p.v1)];
+      for (let k = 0; k < Math.min(60, c.input.tours.length); k++) {
+        const trip = layTrip(s, k);
+        for (const view of ["walked", "best"] as const) {
+          const { segs, total, stops } = pathOf(p, trip, trip[view]);
+          const door = [p.x(layout.depotAisle * layout.aislePitch, 0), p.y(layout.depotAisle * layout.aislePitch, 0)];
+          expect([segs[0].x0, segs[0].y0]).toEqual(door);
+          segs.forEach((q, i) => {
+            const next = segs[i + 1];
+            const to = next ? [next.x0, next.y0] : door;
+            expect(q.x1).toBeCloseTo(to[0], 6);
+            expect(q.y1).toBeCloseTo(to[1], 6);
+            for (const [x, y] of [[q.x0, q.y0], [q.x1, q.y1], [(q.x0 + q.x1) / 2, (q.y0 + q.y1) / 2]]) {
+              expect(inside(x, y)).toBe(true);
+              const [u, v] = p.turned ? [y, x] : [x, y];
+              expect(u >= p.u0 && u <= p.u1 && v >= vLo && v <= vHi).toBe(true);
+            }
+            if (view === "best") expect(q.red).toBe(false);
+          });
+          // Dots lie on the line, in the order they are numbered.
+          for (const q of stops) expect(q.d > 0 && q.d < total).toBe(true);
+          for (let i = 1; i < stops.length; i++) expect(stops[i].d).toBeGreaterThanOrEqual(stops[i - 1].d - 1e-6);
+        }
+      }
+    }
+  });
+
   it("numbers every pick of a selected trip once", () => {
     for (let k = 0; k < Math.min(50, c.input.tours.length); k++) {
       const trip = layTrip(s, k);
@@ -243,6 +321,36 @@ describe.each(Object.entries(specs))("%s", (_name, spec) => {
       expect(trip.walked.marks.length).toBe(new Set(s.tourStops(k).map((q) => `${q.aisle}|${q.y}`)).size);
       for (const m of trip.walked.marks) expect(trip.walked.strokes[m.stroke].line).toBe(m.aisle);
     }
+  });
+});
+
+describe("size on the page", () => {
+  const { layout } = makeCase({ ...CASES.sample, picks: 50 }).input;
+  const text = { nameWidth: 16, doorWidth: 30 };
+
+  it("draws every rack face equally deep, ends included", () => {
+    for (const width of [340, 700, 1296, 1700]) {
+      const p = project(layout, width, 2, text);
+      const [lo, hi] = [p.aisleEdge(0) - p.u0, p.u1 - p.aisleEdge(layout.aisles - 1) - p.aisle];
+      const [mid] = rackSplit(p.aisleEdge(0) + p.aisle, p.aisleEdge(1), 2);
+      expect(Math.abs(lo - (mid - p.aisleEdge(0) - p.aisle))).toBeLessThanOrEqual(1);
+      expect(hi).toBe(lo);
+    }
+  });
+
+  it("fits both the width and the height it is given, and keeps its shape", () => {
+    for (const width of [300, 390, 700, 1296, 1700]) {
+      for (const maxHeight of [300, 420, 560, undefined]) {
+        for (const depotAisle of [0, layout.aisles - 1]) {
+          const p = project({ ...layout, depotAisle }, width, 2, { ...text, maxHeight });
+          expect(p.w).toBeLessThanOrEqual(width * 2);
+          if (maxHeight) expect(p.h).toBeLessThanOrEqual(maxHeight * 2 + 2);
+          expect((p.pitch / layout.aislePitch) / p.s).toBeGreaterThan(0.88);
+          expect((p.pitch / layout.aislePitch) / p.s).toBeLessThan(1.12);
+        }
+      }
+    }
+    expect(project(layout, 1296, 2, { ...text, maxHeight: 420 }).w).toBeLessThan(project(layout, 1296, 2, text).w);
   });
 });
 
@@ -263,22 +371,64 @@ describe("band widths", () => {
     expect(bandWidth(1, 0, { ...scale, k: 0.01 }, 40).width).toBe(1);
   });
 
-  it("carries that share to the outline of a known floor", () => {
+  it("never draws red thinner than can be read, nor touching the ink, and keeps the share above that", () => {
+    for (const dpr of [1, 2]) {
+      expect(bandParts(20 * dpr, 8 * dpr, dpr, 60 * dpr, true)).toEqual({ ink: 12 * dpr, gap: dpr, red: 8 * dpr });
+      expect(bandParts(20 * dpr, 0.4 * dpr, dpr, 60 * dpr, true)).toEqual({ ink: 19.6 * dpr, gap: dpr, red: 1.5 * dpr });
+      expect(bandParts(20 * dpr, 0.2 * dpr, dpr, 60 * dpr, false)).toEqual({ ink: 20 * dpr, gap: 0, red: 0 });
+      const full = bandParts(40 * dpr, 10 * dpr, dpr, 40 * dpr, true);
+      expect(full.ink + full.gap + full.red).toBeCloseTo(40 * dpr, 9);
+      expect(full.red / full.ink).toBeCloseTo(1 / 3, 9);
+    }
+  });
+
+  it("never lets the legibility floor make a band look worse than its number", () => {
+    for (const dpr of [1, 2, 3]) {
+      for (let w = 1; w <= 40; w += 0.5) {
+        for (let share = 0; share <= 1; share += 0.02) {
+          const width = w * dpr;
+          const red = width * share;
+          const b = bandParts(width, red, dpr, 36 * dpr, true);
+          expect(b.red).toBeLessThanOrEqual(Math.max(red, 0.3 * width) + 1e-9);
+          expect(b.ink + b.gap + b.red).toBeLessThanOrEqual(Math.max(width, 36 * dpr) + 1e-9);
+          if (w >= 6) continue;
+          // Thin bands: the true share or nothing, and never wider than the traffic.
+          expect(b.gap).toBe(0);
+          expect(b.red).toBe(red < 0.5 * dpr ? 0 : red);
+          expect(b.ink + b.red).toBeCloseTo(width, 9);
+        }
+      }
+    }
+  });
+
+  it("draws the counted share on a known floor, and leaves the red's place empty in the best order", () => {
     const c = makeCase(CASES.small);
     const s = buildShift(c.input, c.result);
     const { needed, waste } = cellTally(s, "walked")(Infinity);
     const p = project(c.input.layout, 1200, 2);
     const bands = new Bands(s);
+    const scale = bands.scale(p);
     const { first, aisles } = s.lines;
+    const across = p.turned ? 0 : 1;
+    const start = (q: number[]) => q[across];
+    const end = (q: number[]) => q[q.length - 2 + across];
+    const best = bands.at(Infinity, 1, p);
+    const ghosts = bands.ghosts(Infinity, p);
+    const walked = bands.at(Infinity, 0, p);
     // Cross aisles are not eased, so the first knot of a cross band is its first cell exactly.
-    for (const b of bands.at(Infinity, 0, p).filter((q) => q.line >= aisles && q.red.length)) {
+    const cross = walked.map((b, i) => ({ b, ghost: ghosts[i] })).filter(({ b }) => b.line >= aisles && b.red.length);
+    expect(cross.length).toBeGreaterThan(0);
+    for (const { b, ghost } of cross) {
       let cell = first[b.line];
       while (!(needed[cell] + waste[cell])) cell++;
-      const across = p.turned ? 0 : 1;
-      const w = Math.abs(b.ink[across] - b.red[b.red.length - 2 + across]);
-      const r = Math.abs(b.red[across] - b.red[b.red.length - 2 + across]);
-      expect(r / w).toBeCloseTo(waste[cell] / (needed[cell] + waste[cell]), 6);
+      const { width, red } = bandWidth(needed[cell], waste[cell], scale, scale.cross);
+      const want = bandParts(width, red, 2, scale.cross, true);
+      expect(Math.abs(end(b.ink) - start(b.ink))).toBeCloseTo(want.ink + (want.gap ? 0 : Math.min(want.red, 0.5)), 6);
+      expect(Math.abs(end(b.red) - start(b.red))).toBeCloseTo(want.red, 6);
+      if (want.gap) expect(Math.abs(start(b.red) - end(b.ink))).toBeCloseTo(want.gap, 6);
+      expect(Math.abs(end(ghost.outer) - start(ghost.outer))).toBeCloseTo(want.ink + want.gap + want.red, 6);
     }
+    expect(best.every((b) => b.red.length === 0)).toBe(true);
   });
 });
 

@@ -1,5 +1,5 @@
 import type { Projection } from "./project";
-import { css, type Theme } from "./theme";
+import { css, type Rgb, type Theme } from "./theme";
 
 type Box = [number, number, number, number];
 
@@ -11,7 +11,7 @@ type Box = [number, number, number, number];
 export class Labels {
   private boxes: Box[] = [];
   private soft: Box[] = [];
-  private texts: [string, number, number][] = [];
+  private texts: [string, number, number, Rgb][] = [];
   private size: number;
 
   constructor(
@@ -28,7 +28,62 @@ export class Labels {
     (soft ? this.soft : this.boxes).push([x - r, y - r, x + r, y + r]);
   }
 
-  /** The same for a rectangle; always soft. */
+  /** The same for a rectangle, never printed on. */
+  block(x0: number, y0: number, x1: number, y1: number) {
+    this.boxes.push([x0, y0, x1, y1]);
+  }
+
+  /**
+   * A label right beside a dot of radius r, or nowhere: a number that has
+   * wandered off is read with the wrong dot. `shown` false keeps its place
+   * without printing it, so numbers don't jump while a route is being drawn.
+   */
+  beside(label: string, x: number, y: number, r: number, shown: boolean) {
+    const { ctx, p, size } = this;
+    const { dpr } = p;
+    ctx.font = `600 ${size}px ${this.font}`;
+    const w = ctx.measureText(label).width;
+    const cap = size * 0.72;
+    const [u0, v0] = [p.u0, Math.min(p.v0, p.v1)];
+    const [u1, v1] = [p.u1, Math.max(p.v0, p.v1)];
+    const [left, top, right, bottom] = p.turned ? [v0, u0, v1, u1] : [u0, v0, u1, v1];
+    for (const gap of [3.5, 5.5]) {
+      const g = r + gap * dpr;
+      const near = r + 1.5 * dpr;
+      const sides = [
+        [x + g, y + cap / 2],
+        [x - g - w, y + cap / 2],
+      ];
+      const ends = [
+        [x - w / 2, y - g],
+        [x - w / 2, y + g + cap],
+      ];
+      const corners = [
+        [x + near, y - near],
+        [x + near, y + near + cap],
+        [x - near - w, y - near],
+        [x - near - w, y + near + cap],
+      ];
+      for (const [tx, ty] of p.turned ? [...ends, ...corners, ...sides] : [...sides, ...corners, ...ends]) {
+        const box: Box = [tx, ty - cap, tx + w, ty];
+        if (box[0] < left || box[1] < top || box[2] > right || box[3] > bottom) continue;
+        if (this.boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) continue;
+        this.boxes.push([box[0] - 2 * dpr, box[1] - 2 * dpr, box[2] + 2 * dpr, box[3] + 2 * dpr]);
+        if (shown) this.texts.push([label, tx, ty, this.ground((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)]);
+        return;
+      }
+    }
+  }
+
+  /** What is under a spot between the cross aisles: a walkway or a rack. */
+  private ground(x: number, y: number): Rgb {
+    const { p, theme } = this;
+    const u = p.turned ? y : x;
+    const a = Math.round((u - p.aisleEdge(0) - p.aisle / 2) / p.pitch);
+    return Math.abs(u - p.aisleEdge(a) - p.aisle / 2) < p.aisle / 2 ? theme.floor : theme.rack;
+  }
+
+  /** The same as `reserve` for a rectangle; always soft. */
   avoid(x0: number, y0: number, x1: number, y1: number) {
     this.soft.push([Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)]);
   }
@@ -61,7 +116,7 @@ export class Labels {
     const best = free.find((at) => !this.soft.some(meets(boxAt(at)))) ?? free[0];
     if (!best) return;
     this.boxes.push(boxAt(best));
-    this.texts.push([label, best[0], best[1]]);
+    this.texts.push([label, best[0], best[1], this.theme.rack]);
   }
 
   /** Print what was placed since the last call. */
@@ -72,8 +127,10 @@ export class Labels {
     ctx.textAlign = "left";
     ctx.lineJoin = "round";
     ctx.lineWidth = 3 * p.dpr;
-    ctx.strokeStyle = css(theme.rack);
-    for (const [s, x, y] of this.texts) ctx.strokeText(s, x, y);
+    for (const [s, x, y, ground] of this.texts) {
+      ctx.strokeStyle = css(ground);
+      ctx.strokeText(s, x, y);
+    }
     ctx.fillStyle = css(theme.ink);
     for (const [s, x, y] of this.texts) ctx.fillText(s, x, y);
     this.texts = [];

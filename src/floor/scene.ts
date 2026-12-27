@@ -1,10 +1,10 @@
 import type { Stop } from "../engine/types";
-import { NAME_PX, type Projection } from "./project";
+import { doorSide, NAME_PX, rackSplit, type Projection } from "./project";
 import { currentRun, type Shift } from "./shift";
-import { css, type Rgb, type Theme } from "./theme";
-import { drawTrip, type TripDrawing } from "./trip";
-import type { Band } from "./bands";
-import { rackCells, rackSplit } from "./heat";
+import { css, flow, isDark, mixed, type Theme } from "./theme";
+import { drawTrip, onRoute, type TripDrawing } from "./trip";
+import type { Band, Ghost } from "./bands";
+import { rackCells } from "./heat";
 import { pickerPoint } from "./lanes";
 import { drawMarks, placeMarks, type Mark } from "./marks";
 import { Labels } from "./text";
@@ -34,7 +34,7 @@ export function drawPlan(ctx: Ctx, p: Projection, theme: Theme) {
       };
       ctx.fillStyle = css(theme.rack);
       if (a >= 0 && a < last) {
-        const [to, from] = rackSplit(p, u0, u1);
+        const [to, from] = rackSplit(u0, u1, p.dpr);
         slab(u0, to);
         slab(from, u1);
       } else slab(u0, u1);
@@ -43,8 +43,8 @@ export function drawPlan(ctx: Ctx, p: Projection, theme: Theme) {
 }
 
 /**
- * Where the picks are: racks darken a little towards the ink the more was
- * picked from them. Kept far below the bands, it is the ground they lie on.
+ * Where the picks are: racks move a little towards the ink the more was
+ * picked from them, darker by day and lighter by night. Kept far below the bands, it is the ground they lie on.
  * It covers the whole log and never moves, so it is drawn once per size and theme.
  */
 function heatLayer(shift: Shift, p: Projection, theme: Theme): HTMLCanvasElement {
@@ -55,16 +55,15 @@ function heatLayer(shift: Shift, p: Projection, theme: Theme): HTMLCanvasElement
   canvas.width = p.w;
   canvas.height = p.h;
   const ctx = canvas.getContext("2d")!;
-  const top = isDark(theme) ? 0.19 : 0.27;
+  const top = isDark(theme) ? 0.3 : 0.32;
   for (const { x, y, w, h, heat } of rackCells(shift, p)) {
-    ctx.fillStyle = css(theme.ink, top * heat);
+    ctx.fillStyle = css(flow(theme), top * heat);
     ctx.fillRect(x, y, w, h);
   }
   heatLayers.set(p, { shift, key, canvas });
   return canvas;
 }
 const heatLayers = new WeakMap<Projection, { shift: Shift; key: string; canvas: HTMLCanvasElement }>();
-const isDark = (t: Theme) => t.floor[0] + t.floor[1] + t.floor[2] < 384;
 
 export function drawLabels(ctx: Ctx, p: Projection, theme: Theme, text: PlanText, hover: number | null) {
   const { layout, dpr } = p;
@@ -88,7 +87,12 @@ export function drawLabels(ctx: Ctx, p: Projection, theme: Theme, text: PlanText
 
   ctx.font = `400 ${size}px ${text.font}`;
   ctx.fillStyle = css(theme.ink);
-  put(text.door, centre(layout.depotAisle), "front");
+  if (p.turned) put(text.door, centre(layout.depotAisle), "front");
+  else {
+    // The label starts where the door's square starts.
+    ctx.textAlign = "left";
+    ctx.fillText(text.door, doorBox(p).x, p.v0 + off + size * 0.72);
+  }
 
   const names = text.aisleNames?.slice(0, layout.aisles) ?? [];
   if (!names.length) return;
@@ -108,41 +112,49 @@ export function drawLabels(ctx: Ctx, p: Projection, theme: Theme, text: PlanText
   }
 }
 
-/** The exposure: every walkway's band, flat. `focus` lets it sink into the floor when one trip is singled out. */
+const fill = (ctx: Ctx, colour: string, shapes: number[][]) => {
+  ctx.fillStyle = colour;
+  ctx.beginPath();
+  for (const pts of shapes) {
+    if (!pts.length) continue;
+    ctx.moveTo(pts[0], pts[1]);
+    for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+    ctx.closePath();
+  }
+  ctx.fill();
+};
+
+/** The exposure: every walkway's band, flat. `focus` lets it sink into the floor, all in one tone, when one trip is singled out. */
 export function drawBands(ctx: Ctx, theme: Theme, bands: Band[], aisles: number, focus: number) {
   // Mixed with the floor rather than see-through, so crossings don't show.
-  const sunk = (c: Rgb) => css(c.map((v, i) => Math.round(v + (theme.floor[i] - v) * focus * (1 - FADED))) as Rgb);
-  // Large flat areas in full ink are heavier than the text; at night they would glare.
-  const soft = isDark(theme) ? 0.28 : 0.08;
-  const ink = sunk(theme.ink.map((v, i) => Math.round(v + (theme.floor[i] - v) * soft)) as Rgb);
-  const red = sunk(theme.waste);
-  const fill = (colour: string, pick: (b: Band) => number[], from: number, to: number) => {
-    ctx.fillStyle = colour;
-    ctx.beginPath();
-    for (const b of bands) {
-      const pts = pick(b);
-      if (b.line < from || b.line >= to || !pts.length) continue;
-      ctx.moveTo(pts[0], pts[1]);
-      for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
-      ctx.closePath();
-    }
-    ctx.fill();
-  };
+  const sink = focus * (1 - FADED);
+  const ink = mixed(flow(theme), theme.floor, sink);
+  const red = mixed(mixed(theme.waste, theme.floor, sink), ink, focus);
+  const bed = mixed(theme.floor, ink, focus);
   // Cross aisles go over the ends of the aisles that run into them.
-  for (const [from, to] of [[0, aisles], [aisles, Infinity]]) {
-    fill(ink, (b) => b.ink, from, to);
-    fill(red, (b) => b.red, from, to);
+  for (const part of [bands.filter((b) => b.line < aisles), bands.filter((b) => b.line >= aisles)]) {
+    fill(ctx, css(bed), part.map((b) => b.bed));
+    fill(ctx, css(ink), part.map((b) => b.ink));
+    fill(ctx, css(red), part.map((b) => b.red));
   }
 }
 
-export function drawDoor(ctx: Ctx, p: Projection, theme: Theme) {
-  const { layout, dpr } = p;
-  const side = 2 * Math.round(Math.min(Math.max(p.cross * 0.42, 9 * dpr), 14 * dpr) / 2);
-  const u = p.aisleEdge(layout.depotAisle) + p.aisle / 2;
+/** A thin line around what was walked. Filled twice rather than stroked, so where walkways meet no line runs through. */
+function drawGhosts(ctx: Ctx, theme: Theme, ghosts: Ghost[], strength: number) {
+  fill(ctx, css(mixed(theme.floor, theme.rule, strength)), ghosts.map((g) => g.outer));
+  fill(ctx, css(theme.floor), ghosts.map((g) => g.inner));
+}
+
+function doorBox(p: Projection) {
+  const side = doorSide(p.cross, p.dpr);
+  const u = p.aisleEdge(p.layout.depotAisle) + p.aisle / 2;
   const v = p.crossEdge(0) + p.cross / 2;
-  const x = Math.round((p.turned ? v : u) - side / 2);
-  const y = Math.round((p.turned ? u : v) - side / 2);
-  const ring = Math.round(1.5 * dpr);
+  return { x: Math.round((p.turned ? v : u) - side / 2), y: Math.round((p.turned ? u : v) - side / 2), side };
+}
+
+export function drawDoor(ctx: Ctx, p: Projection, theme: Theme) {
+  const { x, y, side } = doorBox(p);
+  const ring = Math.round(1.5 * p.dpr);
   ctx.fillStyle = css(theme.floor);
   ctx.fillRect(x - ring, y - ring, side + 2 * ring, side + 2 * ring);
   ctx.fillStyle = css(theme.tape);
@@ -176,7 +188,6 @@ export function drawPickers(
   shift: Shift,
   view: "walked" | "best",
   t: number,
-  only: number | null,
 ) {
   const runs = shift[view];
   const { t0 } = shift.trips;
@@ -185,13 +196,13 @@ export function drawPickers(
   // The more people on the floor, the shorter the tails, or they cover the bands.
   let out = 0;
   for (let k = 0; k < t0.length; k++) if (t0[k] <= t && end[k] > t) out++;
-  const crowd = only === null ? Math.min(1, 14 / Math.max(1, out)) : 1;
+  const crowd = Math.min(1, 14 / Math.max(1, out));
   const tail = Math.max(4, 24 * crowd); // metres
   const heads: number[] = [];
   ctx.lineCap = ctx.lineJoin = "round";
   ctx.beginPath();
   for (let k = 0; k < t0.length; k++) {
-    if (t0[k] > t || end[k] <= t || (only !== null && only !== k)) continue;
+    if (t0[k] > t || end[k] <= t) continue;
     let i = currentRun(runs, k, t);
     if (i >= runs.tour[k + 1]) i--;
     if (i < runs.tour[k]) continue;
@@ -235,6 +246,23 @@ export function drawPickers(
   }
 }
 
+/** With one trip singled out: where its picker is now, on the drawn route. */
+function drawOnePicker(ctx: Ctx, p: Projection, theme: Theme, shift: Shift, trip: TripDrawing, view: "walked" | "best", t: number) {
+  const k = trip.trip;
+  const runs = shift[view];
+  const end = (view === "best" ? shift.trips.bestT1 : shift.trips.t1)[k];
+  if (shift.trips.t0[k] > t || end <= t || runs.tour[k] === runs.tour[k + 1]) return;
+  const i = Math.min(currentRun(runs, k, t), runs.tour[k + 1] - 1);
+  const span = runs.t1[i] - runs.t0[i];
+  const [x, y] = onRoute(p, shift, trip, view, i, span > 0 ? Math.min(1, Math.max(0, (t - runs.t0[i]) / span)) : 1);
+  for (const [colour, r] of [[theme.floor, 7.5], [theme.ink, 5.5]] as const) {
+    ctx.fillStyle = css(colour);
+    ctx.beginPath();
+    ctx.arc(x, y, r * p.dpr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
 export interface Scene {
   p: Projection;
   theme: Theme;
@@ -243,10 +271,17 @@ export interface Scene {
   stops?: Stop[];
   shift?: Shift;
   bands?: Band[];
+  /** What was walked, behind the best order's bands. */
+  ghosts?: Ghost[];
+  /** Tint the racks by how often they were picked from. */
+  tint?: boolean;
   view: "walked" | "best";
   /** 0 the whole shift, 1 one trip singled out. */
   focus: number;
   trip: TripDrawing | null;
+  /** From the walked view (0) to the best order (1), and how much of the trip's route is drawn, both 0..1. */
+  mix: number;
+  reveal: number;
   time: number | null;
   marks?: Mark[];
   marksLinked?: boolean;
@@ -261,24 +296,30 @@ export function drawScene(ctx: Ctx, s: Scene) {
   ctx.globalAlpha = 1;
   ctx.clearRect(0, 0, p.w, p.h);
   drawPlan(ctx, p, theme);
-  if (s.shift) {
+  if (s.shift && s.tint) {
     // Under one trip's numbers the racks calm down as well.
     ctx.globalAlpha = 1 - 0.6 * s.focus;
     ctx.drawImage(heatLayer(s.shift, p, theme), 0, 0);
     ctx.globalAlpha = 1;
   }
   if (s.stops) drawStops(ctx, p, theme, s.stops);
+  if (s.ghosts) drawGhosts(ctx, theme, s.ghosts, s.mix * (1 - s.focus));
   if (s.bands) drawBands(ctx, theme, s.bands, p.layout.aisles, s.focus);
   const labels = new Labels(ctx, p, theme, s.text.font);
   const marks = s.marks ?? [];
   placeMarks(p, marks, s.stops ?? [], labels);
   if (s.trip && s.focus > 0) {
-    ctx.globalAlpha = s.focus;
-    drawTrip(ctx, p, theme, labels, s.trip, s.view);
+    // One route goes before the other comes, so the two are never on the floor together.
+    const which = s.mix < 0.5 ? "walked" : "best";
+    const box = doorBox(p);
+    labels.block(box.x, box.y, box.x + box.side, box.y + box.side);
+    ctx.globalAlpha = s.focus * Math.abs(1 - 2 * s.mix);
+    drawTrip(ctx, p, theme, labels, s.trip, which, s.reveal);
     ctx.globalAlpha = 1;
   }
   if (s.shift && s.time !== null && s.time < s.shift.span[1]) {
-    drawPickers(ctx, p, theme, s.shift, s.view, s.time, s.trip ? s.trip.trip : null);
+    if (s.trip) drawOnePicker(ctx, p, theme, s.shift, s.trip, s.view, s.time);
+    else drawPickers(ctx, p, theme, s.shift, s.view, s.time);
   }
   drawDoor(ctx, p, theme);
   drawMarks(ctx, p, theme, marks, s.marksLinked ?? false);

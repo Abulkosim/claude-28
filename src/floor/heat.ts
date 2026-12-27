@@ -1,4 +1,4 @@
-import type { Projection } from "./project";
+import { rackSplit, type Projection } from "./project";
 import type { Shift } from "./shift";
 
 /** One rack face beside a stop, device pixels, and how busy it is, 0..1. */
@@ -15,19 +15,12 @@ export function flanks(p: Projection, a: number): [[number, number], [number, nu
   const last = p.layout.aisles - 1;
   const left = p.aisleEdge(a);
   const right = left + p.aisle;
-  const lowGap = a === 0 ? null : rackSplit(p, p.aisleEdge(a - 1) + p.aisle, left);
-  const highGap = a === last ? null : rackSplit(p, right, p.aisleEdge(a + 1));
+  const lowGap = a === 0 ? null : rackSplit(p.aisleEdge(a - 1) + p.aisle, left, p.dpr);
+  const highGap = a === last ? null : rackSplit(right, p.aisleEdge(a + 1), p.dpr);
   return [
     [lowGap ? lowGap[1] : p.u0, left],
     [right, highGap ? highGap[0] : p.u1],
   ];
-}
-
-/** Racks between two aisles stand back to back, with a hair of floor between them where there is room for it. */
-export function rackSplit(p: Projection, from: number, to: number): [number, number] {
-  const seam = to - from >= 10 * p.dpr ? Math.max(1, Math.round(p.dpr / 2)) : 0;
-  const mid = Math.floor((from + to - seam) / 2);
-  return [mid, mid + seam];
 }
 
 /** Length of one bay: the smallest gap between neighbouring stops that is common on this floor. */

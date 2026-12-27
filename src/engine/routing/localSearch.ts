@@ -14,15 +14,36 @@ export function distinctStops(layout: Layout, stops: Stop[]): Distinct {
   const depot = depotStop(layout);
   const nodes: Stop[] = [];
   const nodeOf: number[] = [];
+  // By aisle, then by y. A whole shift in one trip has 200,000 picks, so no searching through a list.
+  const known = new Map<number, Map<number, number>>();
   for (const s of stops) {
-    let at = -1;
-    if (s.aisle !== depot.aisle || s.y !== depot.y) {
-      at = nodes.findIndex((n) => n.aisle === s.aisle && n.y === s.y);
-      if (at < 0) at = nodes.push(s) - 1;
+    if (s.aisle === depot.aisle && s.y === depot.y) {
+      nodeOf.push(-1);
+      continue;
+    }
+    let aisle = known.get(s.aisle);
+    if (!aisle) known.set(s.aisle, (aisle = new Map()));
+    let at = aisle.get(s.y);
+    if (at === undefined) {
+      at = nodes.push(s) - 1;
+      aisle.set(s.y, at);
     }
     nodeOf.push(at);
   }
   return { nodes, nodeOf };
+}
+
+/** The nodes in the order that a route over all the stops first reaches them. */
+function nodesOf(d: Distinct, order: number[]): number[] {
+  const seen = new Uint8Array(d.nodes.length);
+  const out: number[] = [];
+  for (const i of order) {
+    const node = d.nodeOf[i];
+    if (node < 0 || seen[node]) continue;
+    seen[node] = 1;
+    out.push(node);
+  }
+  return out;
 }
 
 /** Undo the merge: an order over `nodes` becomes an order over all the input stops. */
@@ -41,6 +62,8 @@ export function expandOrder(d: Distinct, nodeOrder: ArrayLike<number>): number[]
 const MAX_TRIES = 20_000_000;
 /** Above this many places, distances are worked out on demand: a table would take too much memory. */
 const MAX_TABLE = 1000;
+/** Above this many places, nearest neighbour costs more time than it saves walking. */
+const MAX_GREEDY = 3000;
 const EPS = 1e-9;
 
 /**
@@ -48,8 +71,11 @@ const EPS = 1e-9;
  * neighbour and the recorded order, then applies 2-opt (turn a stretch around)
  * and or-opt (move one to three stops elsewhere) until neither helps.
  * No randomness: the same trip always gives the same route.
+ *
+ * `hint` is an order that was good for nearly the same stops. The search is then
+ * also run from there, and the shorter result counts.
  */
-export function localSearch(layout: Layout, stops: Stop[], distinct: Distinct = distinctStops(layout, stops)): Route {
+export function localSearch(layout: Layout, stops: Stop[], distinct: Distinct = distinctStops(layout, stops), hint?: number[]): Route {
   const places = [depotStop(layout), ...distinct.nodes];
   const n = places.length;
   let d = (a: number, b: number): number => distance(layout, places[a], places[b]);
@@ -66,10 +92,13 @@ export function localSearch(layout: Layout, stops: Stop[], distinct: Distinct = 
     return sum;
   };
   const recorded = [0, ...distinct.nodes.map((_, i) => i + 1), 0];
-  const sShape = [0, ...routeSShape(layout, distinct.nodes).order.map((i) => i + 1), 0];
+  // Of all the stops, not of the distinct ones: a pick at the door changes which
+  // side the S-shape starts from. Leaving out repeat visits never adds a step, so
+  // the start is no longer than the S-shape the trip is compared with.
+  const sShape = [0, ...nodesOf(distinct, routeSShape(layout, stops).order).map((i) => i + 1), 0];
   let start = recorded;
   let startLength = lengthOf(recorded);
-  for (const t of [sShape, nearestNeighbour(n, d)]) {
+  for (const t of n <= MAX_GREEDY ? [sShape, nearestNeighbour(n, d)] : [sShape]) {
     const l = lengthOf(t);
     if (l < startLength) {
       start = t;
@@ -77,8 +106,13 @@ export function localSearch(layout: Layout, stops: Stop[], distinct: Distinct = 
     }
   }
 
-  const t = Int32Array.from(start);
+  let t = Int32Array.from(start);
   improve(t, n, d);
+  if (hint) {
+    const other = Int32Array.from([0, ...nodesOf(distinct, hint).map((i) => i + 1), 0]);
+    improve(other, n, d);
+    if (lengthOf(other) < lengthOf(t)) t = other;
+  }
   const order = expandOrder(distinct, Array.from(t.subarray(1, n), (i) => i - 1));
   return { order, length: routeLength(layout, stops, order), exact: false, method: "local-search" };
 }

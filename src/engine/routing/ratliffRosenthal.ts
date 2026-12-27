@@ -97,32 +97,56 @@ function load(layout: Layout, stops: Stop[]): void {
   itemAisle[0] = layout.depotAisle;
   itemY[0] = front;
   itemId[0] = n;
-  if (n > 64) {
-    const all = [...stops.keys(), n];
-    const at = (i: number): Stop => (i === n ? { aisle: layout.depotAisle, y: front } : stops[i]);
-    all.sort((p, q) => at(p).aisle - at(q).aisle || snap(at(p).y) - snap(at(q).y) || p - q);
-    for (let i = 0; i <= n; i++) {
-      itemAisle[i] = at(all[i]).aisle;
-      itemY[i] = snap(at(all[i]).y);
-      itemId[i] = all[i];
-    }
+  if (n <= 64) {
+    for (let i = 0; i < n; i++) insert(0, i + 1, stops[i].aisle, snap(stops[i].y), i);
     return;
   }
-  // Insertion sort: trips are short, and this allocates nothing.
-  for (let i = 0; i < n; i++) {
-    const aisle = stops[i].aisle;
-    const y = snap(stops[i].y);
-    let k = i;
-    while (k >= 0 && (itemAisle[k] > aisle || (itemAisle[k] === aisle && itemY[k] > y))) {
-      itemAisle[k + 1] = itemAisle[k];
-      itemY[k + 1] = itemY[k];
-      itemId[k + 1] = itemId[k];
-      k--;
-    }
-    itemAisle[k + 1] = aisle;
-    itemY[k + 1] = y;
-    itemId[k + 1] = i;
+  // Long trips: count the stops in each aisle, then sort inside the aisle.
+  let lo = layout.depotAisle;
+  let hi = lo;
+  for (const { aisle } of stops) {
+    if (aisle < lo) lo = aisle;
+    if (aisle > hi) hi = aisle;
   }
+  const from = new Int32Array(hi - lo + 2);
+  for (const { aisle } of stops) from[aisle - lo + 1]++;
+  from[layout.depotAisle - lo + 1]++;
+  for (let a = 1; a < from.length; a++) from[a] += from[a - 1];
+  const filled = from.slice();
+  const depotAt = filled[layout.depotAisle - lo]++;
+  itemAisle[depotAt] = layout.depotAisle;
+  itemY[depotAt] = front;
+  itemId[depotAt] = n;
+  const crowded: number[][] = [];
+  for (let i = 0; i < n; i++) {
+    const a = stops[i].aisle - lo;
+    if (from[a + 1] - from[a] > 64) (crowded[a] ??= []).push(i);
+    else insert(from[a], filled[a]++, stops[i].aisle, snap(stops[i].y), i);
+  }
+  crowded.forEach((ids, a) => {
+    ids.sort((p, q) => snap(stops[p].y) - snap(stops[q].y) || p - q);
+    // The depot, if it is in this aisle, is already first: nothing lies in front of it.
+    for (const i of ids) {
+      const at = filled[a]++;
+      itemAisle[at] = stops[i].aisle;
+      itemY[at] = snap(stops[i].y);
+      itemId[at] = i;
+    }
+  });
+}
+
+/** Insertion sort step: items first..end-1 are in order, put one more among them. */
+function insert(first: number, end: number, aisle: number, y: number, id: number): void {
+  let k = end - 1;
+  while (k >= first && (itemAisle[k] > aisle || (itemAisle[k] === aisle && itemY[k] > y))) {
+    itemAisle[k + 1] = itemAisle[k];
+    itemY[k + 1] = itemY[k];
+    itemId[k + 1] = itemId[k];
+    k--;
+  }
+  itemAisle[k + 1] = aisle;
+  itemY[k + 1] = y;
+  itemId[k + 1] = id;
 }
 
 /** Run the sweep over the loaded items. Returns how many aisles have something in them. */
@@ -193,6 +217,37 @@ export function quickLayout(layout: Layout, stops: Stop[]): Layout {
   let back = ys[ys.length - 1];
   for (const s of stops) if (s.y > back) back = s.y;
   return { ...layout, crossAisles: [ys[0], back] };
+}
+
+/** The stops of a trip and the depot, in the order the sweep wants them. */
+export interface Swept {
+  aisle: Float64Array;
+  y: Float64Array;
+}
+
+/** Sort a trip once, to measure it many times against others with joinedLength(). */
+export function sweepOrder(layout: Layout, stops: Stop[]): Swept {
+  load(layout, stops);
+  return { aisle: itemAisle.slice(0, stops.length + 1), y: itemY.slice(0, stops.length + 1) };
+}
+
+/** Length of the shortest route through the stops of both trips. Merging two sorted lists beats sorting one. */
+export function joinedLength(layout: Layout, a: Swept, b: Swept): number {
+  const n = a.y.length;
+  const m = b.y.length;
+  reserve(n + m);
+  let i = 0;
+  let j = 0;
+  for (let k = 0; k < n + m; k++) {
+    if (j === m || (i < n && (a.aisle[i] < b.aisle[j] || (a.aisle[i] === b.aisle[j] && a.y[i] <= b.y[j])))) {
+      itemAisle[k] = a.aisle[i];
+      itemY[k] = a.y[i++];
+    } else {
+      itemAisle[k] = b.aisle[j];
+      itemY[k] = b.y[j++];
+    }
+  }
+  return finish(sweep(layout, n + m));
 }
 
 /** Walk the sweep backwards and add the edges it chose. Returns the edge count. */

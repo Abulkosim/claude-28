@@ -1,6 +1,6 @@
 import type { BatchTour, Layout, Pick, Stop, Tour } from "./types";
 import { routeBest } from "./routing/index";
-import { quickLayout, ratliffRosenthalLength } from "./routing/ratliffRosenthal";
+import { joinedLength, quickLayout, sweepOrder } from "./routing/ratliffRosenthal";
 
 /** The parts of a trip's best route that batching needs. */
 export interface BestRoute {
@@ -23,216 +23,223 @@ export interface BatchInput {
 }
 
 /**
- * Busy windows are cut into pools of this many orders, in time order. Comparing
- * every pair costs the square of the pool, and a cart of four finds good company
- * among 200 orders.
+ * At most this many carts are compared with each other at a time. Comparing every
+ * pair costs the square of it, and a cart of four finds good company among 200.
  */
 const POOL = 200;
+/** On a log with very many carts the pools shrink, down to this, so that the work grows with the log and not faster. */
+const SMALL_POOL = 80;
+const MANY_CARTS = 20_000;
 const EPS = 1e-9;
 
-/** Something that goes on a cart whole: one order of a tour, or a whole recorded tour. */
-interface Load {
-  tour: number;
-  start: number;
-  /** How many orders it takes up on the cart. */
-  size: number;
+/** One or more loads that go together. A load is one order in one recorded tour. */
+interface Cart {
+  /** Pick indices in visiting order. */
   picks: number[];
+  length: number;
+  exact: boolean;
+  picker: string;
+  /** How many loads are on it. */
+  size: number;
+  /** First and last start among its loads: when the load's own first pick was made. */
+  from: number;
+  to: number;
+  /** The same for the orders the loads belong to. An order split over two trips started on the first one. */
+  orderFrom: number;
+  orderTo: number;
+  /** The recorded tours its picks come from. */
+  tours: number[];
 }
 
-interface Cart {
-  loads: Load[];
-  /** Pick indices in visiting order. */
+/**
+ * How much less walking if orders shared a cart. Orders can share one when they
+ * all start within the window of the earliest of them. Carts are joined pair by
+ * pair, largest saving first (G. Clarke and J. W. Wright, "Scheduling of vehicles
+ * from a central depot", Operations Research 12(4), 1964).
+ *
+ * This is done twice: with single orders regrouped from scratch, and with the
+ * recorded tours kept whole and joined where that saves walking. Tours that share
+ * a cart either way are compared as one group, and each group takes the shorter
+ * result. The second way starts from the recorded tours and only ever improves
+ * on them, so the total can't be worse than the recorded tours in best order.
+ *
+ * A tour with a pick that has no order id is left as it was recorded: nobody can
+ * say which order that pick would have to stay with.
+ */
+export function batch(input: BatchInput, onProgress?: (done: number, total: number) => void): { tours: BatchTour[]; total: number } {
+  const { picks, tours } = input;
+  const orderStart = new Map<string, number>();
+  for (const tour of tours) {
+    for (const p of tour.picks) {
+      const { order, t } = picks[p];
+      const known = orderStart.get(order);
+      if (known === undefined || t < known) orderStart.set(order, t);
+    }
+  }
+
+  const asRecorded: Cart[] = [];
+  const whole: Cart[] = [];
+  const single: Cart[] = [];
+  let mixed = false;
+  tours.forEach((tour, t) => {
+    if (tour.picks.length === 0) return;
+    const byOrder = new Map<string, number[]>();
+    for (const p of tour.picks) {
+      const list = byOrder.get(picks[p].order);
+      if (list) list.push(p);
+      else byOrder.set(picks[p].order, [p]);
+    }
+    const loads = [...byOrder].map(([order, list]): Cart => {
+      const from = list.reduce((min, p) => Math.min(min, picks[p].t), Infinity);
+      const began = orderStart.get(order)!;
+      return { picks: list, length: 0, exact: true, picker: tour.picker, size: 1, from, to: from, orderFrom: began, orderTo: began, tours: [t] };
+    });
+    const { order, length, exact } = input.best[t];
+    const cart = { ...together(loads), picks: order.map((k) => tour.picks[k]), length, exact, tours: [t] };
+    if (byOrder.has("")) asRecorded.push(cart);
+    else {
+      whole.push(cart);
+      if (loads.length === 1) single.push(cart);
+      else {
+        mixed = true;
+        for (const load of loads) single.push({ ...load, ...route(input, load.picks) });
+      }
+    }
+  });
+
+  const merge = merger(input);
+  const share = mixed ? 0.5 : 1;
+  const kept = joinAll(whole, input, merge, (f) => onProgress?.(f * share, 1));
+  let carts = kept;
+  if (mixed) carts = shorter(kept, joinAll(single, input, merge, (f) => onProgress?.(share + f * share, 1)), tours.length);
+
+  const result = [...asRecorded, ...carts].map((c): BatchTour => ({
+    picker: c.picker,
+    start: c.from,
+    orders: [...new Set(c.picks.map((p) => picks[p].order).filter((o) => o !== ""))],
+    picks: c.picks,
+    length: c.length,
+    exact: c.exact,
+  }));
+  result.sort((a, b) => a.start - b.start);
+  return { tours: result, total: result.reduce((s, c) => s + c.length, 0) };
+}
+
+/** Everything about a joined cart except its route. */
+function together(parts: Cart[]): Cart {
+  const first = parts.reduce((a, b) => (b.from < a.from ? b : a));
+  const joined = { ...first, size: 0, tours: [...new Set(parts.flatMap((c) => c.tours))] };
+  for (const c of parts) {
+    joined.size += c.size;
+    joined.to = Math.max(joined.to, c.to);
+    joined.orderFrom = Math.min(joined.orderFrom, c.orderFrom);
+    joined.orderTo = Math.max(joined.orderTo, c.orderTo);
+  }
+  return joined;
+}
+
+interface Routed {
   picks: number[];
   length: number;
   exact: boolean;
 }
 
-/** True when any pick carries an order id. Without one there is nothing to regroup. */
-export function hasOrders(picks: Pick[]): boolean {
-  return picks.some((p) => p.order !== "");
+function route(input: BatchInput, all: number[]): Routed {
+  const r = routeBest(input.layout, all.map((p) => input.stopOf[p]));
+  return { picks: r.order.map((k) => all[k]), length: r.length, exact: r.exact };
+}
+
+/** For each group of tours that either result ties together, the carts of the shorter one. */
+function shorter(a: Cart[], b: Cart[], tours: number): Cart[] {
+  const link = Array.from({ length: tours }, (_, t) => t);
+  const root = (t: number): number => {
+    while (link[t] !== t) t = link[t] = link[link[t]];
+    return t;
+  };
+  for (const c of [...a, ...b]) for (const t of c.tours) link[root(t)] = root(c.tours[0]);
+  const lead = new Float64Array(tours);
+  for (const c of a) lead[root(c.tours[0])] += c.length;
+  for (const c of b) lead[root(c.tours[0])] -= c.length;
+  return [...a.filter((c) => lead[root(c.tours[0])] <= EPS), ...b.filter((c) => lead[root(c.tours[0])] > EPS)];
 }
 
 /**
- * How much less walking if orders shared a cart. A load is the picks of one
- * order in one recorded tour. Loads that start in the same time window are
- * merged pair by pair, largest saving first (G. Clarke and J. W. Wright,
- * "Scheduling of vehicles from a central depot", Operations Research 12(4), 1964).
- *
- * A recorded tour can carry orders that start in different windows, so one
- * window's cost can't always be compared with the recorded one alone. Windows
- * linked by such a tour are compared together. Each group takes the shorter of
- *   - single orders regrouped from scratch, and
- *   - recorded tours kept whole, and joined where that saves walking.
- * The second starts from the recorded grouping and only ever improves it, so the
- * total can't be worse than the recorded tours in their best order.
+ * Join carts over the whole log. Where the log pauses for longer than the window
+ * it can be cut without losing anything. A busier stretch has to be cut into
+ * pools, and two orders a minute apart can land in different ones, so what is
+ * left with room is pooled once more, with the cuts in other places.
  */
-export function batch(input: BatchInput, onProgress?: (done: number, total: number) => void): { tours: BatchTour[]; total: number } {
-  const { picks, tours } = input;
-  const windowMs = Math.max(1, input.batchWindowMin * 60_000);
-
-  const singles: Load[] = [];
-  let logStart = Infinity;
-  tours.forEach((tour, t) => {
-    const byOrder = new Map<string, Load>();
-    for (const p of tour.picks) {
-      const { order, t: time } = picks[p];
-      let load = byOrder.get(order);
-      if (!load) {
-        load = { tour: t, start: time, size: 1, picks: [] };
-        byOrder.set(order, load);
-        singles.push(load);
-      }
-      load.picks.push(p);
-      if (time < load.start) load.start = time;
-      if (time < logStart) logStart = time;
-    }
-  });
-  // Sorting is stable, so loads that start together stay in log order.
-  singles.sort((a, b) => a.start - b.start);
-
-  const pools: Load[][] = [];
-  for (let i = 0; i < singles.length; ) {
-    const w = Math.floor((singles[i].start - logStart) / windowMs);
-    let end = i;
-    while (end < singles.length && Math.floor((singles[end].start - logStart) / windowMs) === w) end++;
-    const parts = Math.ceil((end - i) / POOL);
+function joinAll(carts: Cart[], input: BatchInput, merge: (pool: Cart[]) => Cart[], onProgress: (share: number) => void): Cart[] {
+  const windowMs = input.batchWindowMin * 60_000;
+  // Sorting is stable, so carts that start together stay in log order.
+  const size = Math.max(SMALL_POOL, Math.min(POOL, Math.floor((POOL * MANY_CARTS) / carts.length)));
+  const byStart = [...carts].sort((a, b) => a.from - b.from);
+  const out: Cart[] = [];
+  const again: Cart[] = [];
+  let done = 0;
+  for (let i = 0; i < byStart.length; ) {
+    let end = i + 1;
+    while (end < byStart.length && byStart[end].from - byStart[end - 1].from <= windowMs) end++;
+    const parts = Math.ceil((end - i) / size);
     for (let k = 0; k < parts; k++) {
-      pools.push(singles.slice(i + Math.floor(((end - i) * k) / parts), i + Math.floor(((end - i) * (k + 1)) / parts)));
+      const pool = byStart.slice(i + Math.floor(((end - i) * k) / parts), i + Math.floor(((end - i) * (k + 1)) / parts));
+      for (const c of merge(pool)) (parts > 1 && c.size < input.cartOrders ? again : out).push(c);
+      done += pool.length;
+      onProgress((0.9 * done) / byStart.length);
     }
     i = end;
   }
-
-  // Link pools that share a recorded tour.
-  const link = pools.map((_, i) => i);
-  const root = (i: number): number => {
-    while (link[i] !== i) i = link[i] = link[link[i]];
-    return i;
-  };
-  const poolOfTour = new Int32Array(tours.length).fill(-1);
-  const straddles = new Uint8Array(tours.length);
-  const wholes: (Load | undefined)[] = [];
-  pools.forEach((pool, i) => {
-    for (const load of pool) {
-      const t = load.tour;
-      const whole = wholes[t];
-      if (!whole) {
-        wholes[t] = { ...load, picks: tours[t].picks };
-        poolOfTour[t] = i;
-        continue;
-      }
-      whole.size += load.size;
-      if (poolOfTour[t] !== i) {
-        straddles[t] = 1;
-        const a = root(poolOfTour[t]);
-        const b = root(i);
-        link[Math.max(a, b)] = Math.min(a, b);
-      }
-    }
-  });
-
-  const recorded = (load: Load): Cart => {
-    const { order, length, exact } = input.best[load.tour];
-    const all = tours[load.tour].picks;
-    return { loads: [load], picks: order.map((k) => all[k]), length, exact };
-  };
-  const groups = new Map<number, number[]>();
-  pools.forEach((_, i) => {
-    const r = root(i);
-    const g = groups.get(r);
-    if (g) g.push(i);
-    else groups.set(r, [i]);
-  });
-
-  const merge = merger(input);
-  const carts: Cart[] = [];
-  let done = 0;
-  for (const members of groups.values()) {
-    // When every tour here carries one order, both ways of grouping are the same.
-    const mixed = members.some((i) => pools[i].some((load) => wholes[load.tour]!.size > 1));
-    const kept: Cart[] = [];
-    const fresh: Cart[] = [];
-    for (const i of members) {
-      const whole: Cart[] = [];
-      for (const t of new Set(pools[i].map((load) => load.tour))) {
-        // A tour whose orders start too far apart to share a cart under the
-        // window rule is not joined with others. It stays as it was, counted once.
-        if (!straddles[t]) whole.push(recorded(wholes[t]!));
-        else if (poolOfTour[t] === i) kept.push(recorded(wholes[t]!));
-      }
-      kept.push(...merge(whole));
-      if (mixed) {
-        fresh.push(...merge(pools[i].map((load) => (wholes[load.tour]!.size === 1 ? recorded(load) : route(input, [load])))));
-      }
-      onProgress?.(++done, pools.length);
-    }
-    const sum = (list: Cart[]): number => list.reduce((s, c) => s + c.length, 0);
-    carts.push(...(mixed && sum(fresh) < sum(kept) ? fresh : kept));
+  again.sort((a, b) => a.from - b.from);
+  for (let i = 0; i < again.length; ) {
+    const end = i === 0 ? size / 2 : i + size;
+    out.push(...merge(again.slice(i, end)));
+    i = end;
   }
-
-  const result = carts.map((c): BatchTour => {
-    const first = c.loads.reduce((a, b) => (b.start < a.start ? b : a));
-    return {
-      picker: tours[first.tour].picker,
-      start: first.start,
-      orders: [...new Set(c.picks.map((p) => picks[p].order).filter((o) => o !== ""))],
-      picks: c.picks,
-      length: c.length,
-      exact: c.exact,
-    };
-  });
-  result.sort((a, b) => a.start - b.start);
-  return { tours: result, total: result.reduce((s, c) => s + c.length, 0) };
+  onProgress(1);
+  return out;
 }
 
-function route(input: BatchInput, loads: Load[]): Cart {
-  const all = loads.flatMap((l) => l.picks);
-  const r = routeBest(input.layout, all.map((p) => input.stopOf[p]));
-  return { loads, picks: r.order.map((k) => all[k]), length: r.length, exact: r.exact };
-}
+// Savings between the carts of one pool, reused from pool to pool.
+const saving = new Float64Array(POOL * POOL);
 
 /** Clarke-Wright merging inside one pool. */
 function merger(input: BatchInput): (carts: Cart[]) => Cart[] {
   const { layout, stopOf, cartOrders } = input;
+  const windowMs = input.batchWindowMin * 60_000;
   // Savings are ranked by the single-block length, which takes well under a
   // microsecond. With one block it is the true length. With more it ignores the
   // middle cross aisles, so it only ranks, and the final carts are routed for real.
   const ranking = quickLayout(layout, stopOf);
 
-  const buffer: Stop[] = [];
-  const lengthOf = (a: Stop[], b: Stop[]): number => {
-    buffer.length = 0;
-    for (const s of a) buffer.push(s);
-    for (const s of b) buffer.push(s);
-    return ratliffRosenthalLength(ranking, buffer);
-  };
-
-  // The solver sorts what it is given. Handing it sorted halves saves most of that work.
-  const inOrder = (s: Stop[]): Stop[] => s.sort((a, b) => a.aisle - b.aisle || a.y - b.y);
-
   return (carts) => {
     const n = carts.length;
-    const stops = carts.map((c) => inOrder(c.picks.map((p) => stopOf[p])));
-    const size = carts.map((c) => c.loads.reduce((s, l) => s + l.size, 0));
+    const now = [...carts];
     const members = carts.map((_, i) => [i]);
-    const length = stops.map((s) => lengthOf(s, []));
-    const saving = new Float64Array(n * n);
+    const swept = carts.map((c) => sweepOrder(ranking, c.picks.map((p) => stopOf[p])));
+    const length = Float64Array.from(swept, (s) => joinedLength(ranking, s, NOTHING));
     const bestWith = new Int32Array(n).fill(-1);
     const bestSaving = new Float64Array(n);
-    const alive = new Uint8Array(n).fill(1);
+    /** Carts that can still take something, in log order. Joined and full ones leave the list. */
+    let open = Array.from({ length: n }, (_, i) => i).filter((i) => carts[i].size < cartOrders);
+    const gone = new Uint8Array(n);
+
+    const fits = (a: Cart, b: Cart): boolean =>
+      a.size + b.size <= cartOrders &&
+      Math.max(a.to, b.to) - Math.min(a.from, b.from) <= windowMs &&
+      Math.max(a.orderTo, b.orderTo) - Math.min(a.orderFrom, b.orderFrom) <= windowMs;
 
     // Most pairs can't win, and it shows without routing them: a joined trip is
     // at least as long as the longer of the two, so it saves at most the shorter
     // one. Pairs start with that limit, stored as a negative number, and are
     // routed only when the limit beats the best partner found so far.
     const unmeasured = (i: number, j: number): void => {
-      const fits = size[i] + size[j] <= cartOrders;
-      saving[i * n + j] = saving[j * n + i] = fits ? -Math.min(length[i], length[j]) : 0;
+      saving[i * n + j] = saving[j * n + i] = fits(now[i], now[j]) ? -Math.min(length[i], length[j]) : 0;
     };
     const offer = (i: number, j: number): void => {
       let s = saving[i * n + j];
       if (s < 0 && -s > bestSaving[i]) {
-        s = length[i] + length[j] - lengthOf(stops[i], stops[j]);
-        saving[i * n + j] = saving[j * n + i] = Math.max(0, s);
+        s = Math.max(0, length[i] + length[j] - joinedLength(ranking, swept[i], swept[j]));
+        saving[i * n + j] = saving[j * n + i] = s;
       }
       if (s > bestSaving[i]) {
         bestSaving[i] = s;
@@ -242,43 +249,59 @@ function merger(input: BatchInput): (carts: Cart[]) => Cart[] {
     const rescan = (i: number): void => {
       bestWith[i] = -1;
       bestSaving[i] = EPS;
-      for (let j = 0; j < n; j++) if (alive[j] && j !== i) offer(i, j);
+      // No partner can save more than this cart's own walk, so stop at the first that saves all of it.
+      const most = length[i] - EPS;
+      for (const j of open) {
+        if (bestSaving[i] >= most) break;
+        if (j !== i) offer(i, j);
+      }
     };
-    for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) unmeasured(i, j);
-    for (let i = 0; i < n; i++) rescan(i);
+    for (const i of open) {
+      for (const j of open) {
+        if (j >= i) break;
+        unmeasured(i, j);
+      }
+    }
+    for (const i of open) rescan(i);
 
     for (;;) {
       let i = -1;
-      for (let k = 0; k < n; k++) if (alive[k] && bestWith[k] >= 0 && (i < 0 || bestSaving[k] > bestSaving[i])) i = k;
+      for (const k of open) if (bestWith[k] >= 0 && (i < 0 || bestSaving[k] > bestSaving[i])) i = k;
       if (i < 0) break;
       const j = bestWith[i];
-      alive[j] = 0;
-      length[i] = lengthOf(stops[i], stops[j]);
-      stops[i] = inOrder([...stops[i], ...stops[j]]);
-      size[i] += size[j];
+      gone[j] = 1;
+      now[i] = together([now[i], now[j]]);
       members[i].push(...members[j]);
-      for (let k = 0; k < n; k++) if (alive[k] && k !== i) unmeasured(i, k);
-      rescan(i);
-      for (let k = 0; k < n; k++) {
-        if (!alive[k] || k === i) continue;
+      const full = now[i].size >= cartOrders;
+      open = open.filter((k) => k !== j && !(full && k === i));
+      if (!full) {
+        swept[i] = sweepOrder(ranking, members[i].flatMap((k) => carts[k].picks.map((p) => stopOf[p])));
+        length[i] = joinedLength(ranking, swept[i], NOTHING);
+        for (const k of open) if (k !== i) unmeasured(i, k);
+        rescan(i);
+      }
+      for (const k of open) {
+        if (k === i) continue;
         if (bestWith[k] === i || bestWith[k] === j) rescan(k);
-        else offer(k, i);
+        else if (!full) offer(k, i);
       }
     }
 
     const out: Cart[] = [];
     for (let i = 0; i < n; i++) {
-      if (!alive[i]) continue;
+      if (gone[i]) continue;
       const parts = members[i].map((k) => carts[k]);
       if (parts.length === 1) {
         out.push(parts[0]);
         continue;
       }
-      const joined = route(input, parts.flatMap((c) => c.loads));
+      const joined = route(input, parts.flatMap((c) => c.picks));
       // With several blocks the ranking can mislead. Don't join what is shorter apart.
-      if (joined.length <= parts.reduce((s, c) => s + c.length, 0)) out.push(joined);
+      if (joined.length <= parts.reduce((s, c) => s + c.length, 0)) out.push({ ...now[i], ...joined });
       else out.push(...parts);
     }
     return out;
   };
 }
+
+const NOTHING = { aisle: new Float64Array(0), y: new Float64Array(0) };

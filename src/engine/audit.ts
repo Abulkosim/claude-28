@@ -1,23 +1,45 @@
-import type { AuditInput, AuditResult, PickerResult, Progress, Stop, Tour, TourResult } from "./types";
-import { batch, hasOrders, type BestRoute } from "./batching";
+import { DEFAULT_PARAMS, type AuditInput, type AuditParams, type AuditResult, type PickerResult, type Progress, type Stop, type TourResult } from "./types";
+import { batch, type BestRoute } from "./batching";
 import { routeBest, routeRecorded, routeSShape } from "./routing/index";
 import { slot } from "./slotting";
 
-const DAY = 86_400_000;
+const HOUR = 3_600_000;
+/** Nobody picks for this long: the shift is over. */
+const PAUSE = 4 * HOUR;
+/** Savings below this are rounding. */
+const EPS = 1e-6;
 
-/** Every number on the page comes from here. Same input, same output, apart from `ms`. */
-export function audit(input: AuditInput, onProgress?: (p: Progress) => void): AuditResult {
+/**
+ * Every number on the page comes from here. Same input, same output, apart from `ms`.
+ *
+ * `previous` is the result of an earlier audit of the same log on the same floor.
+ * Give it when only `params` changed: trips are then not routed again, the swaps
+ * are kept when `maxSwaps` is the same, and the carts when the cart settings are.
+ * The answer is the same as without it, sooner.
+ */
+export function audit(input: AuditInput, onProgress?: (p: Progress) => void, previous?: AuditResult): AuditResult {
   const began = performance.now();
-  const { layout, picks, tours, params } = input;
+  const { layout, picks } = input;
+  const params = checked(input.params);
 
-  const stopsOfPicks = (stops: Record<string, Stop>): Stop[] =>
-    picks.map((p) => {
-      const s = stops[p.loc];
-      if (!s) throw new Error(`Row ${p.row}: location "${p.loc}" has no place on the floor`);
-      return s;
-    });
-  const stopOf = stopsOfPicks(input.stops);
-  const stopsOf = (tour: Tour, from: Stop[]): Stop[] => tour.picks.map((p) => from[p]);
+  // A map, because a location can be called "constructor" and a plain object has one of those.
+  const stops = new Map(Object.entries(input.stops).filter(([, s]) => Number.isInteger(s.aisle) && Number.isFinite(s.y)));
+  const usable = picks.map((p) => Number.isFinite(p.t) && stops.has(p.loc));
+  const counted = picks.filter((_, i) => usable[i]);
+  const dropped = picks.length - counted.length;
+  /** For each tour, the positions in tour.picks that are counted. Pick indices stay those of the input. */
+  const positions = dropped > 0 ? input.tours.map((tour) => [...tour.picks.keys()].filter((k) => usable[tour.picks[k]])) : null;
+  const tours = positions
+    ? input.tours.map((tour, t) => {
+        const kept = positions[t].map((k) => tour.picks[k]);
+        return { ...tour, picks: kept, orders: [...new Set(kept.map((p) => picks[p].order).filter((o) => o !== ""))] };
+      })
+    : input.tours;
+
+  // A dropped pick is on no tour, so what stands in for its stop is never read.
+  const nowhere: Stop = { aisle: layout.depotAisle, y: layout.crossAisles[0] };
+  const stopsOfPicks = (from: Map<string, Stop>): Stop[] => picks.map((p, i) => (usable[i] ? from.get(p.loc)! : nowhere));
+  const stopOf = stopsOfPicks(stops);
 
   /** Report the start, the end, and about every 2% between. */
   const progress = (stage: Progress["stage"]) => {
@@ -30,107 +52,150 @@ export function audit(input: AuditInput, onProgress?: (p: Progress) => void): Au
     };
   };
 
+  const same = previous && previous.tours.length === tours.length && previous.counts.picks === counted.length ? previous : undefined;
+
   // Routes.
-  const metres = { walked: 0, sShape: 0, best: 0, batched: 0, slotted: 0, combined: 0 };
+  const metres: AuditResult["metres"] = { walked: 0, sShape: 0, best: 0, batched: 0, slotted: 0, combined: 0, combinedUses: "none" };
   const pickers = new Map<string, PickerResult>();
   let proven = 0;
   const onRoutes = progress("routes");
   onRoutes(0, tours.length);
-  const results = tours.map((tour, t): TourResult => {
-    const stops = stopsOf(tour, stopOf);
-    const walked = routeRecorded(layout, stops).length;
-    const sShape = routeSShape(layout, stops).length;
-    const best = routeBest(layout, stops);
-    metres.walked += walked;
-    metres.sShape += sShape;
-    metres.best += best.length;
-    if (best.exact) proven++;
+  const routes = tours.map((tour, t): TourResult => {
+    let result = same?.tours[t];
+    if (!result) {
+      const at = tour.picks.map((p) => stopOf[p]);
+      const { length, order, exact, method } = routeBest(layout, at);
+      const walked = routeRecorded(layout, at).length;
+      const sShape = routeSShape(layout, at).length;
+      result = {
+        walked,
+        sShape,
+        // The same metres added in another order can differ in the last digit, and waste must not come out as -0.
+        best: Math.min(length, walked, sShape),
+        bestOrder: positions ? order.map((k) => positions[t][k]) : order,
+        exact,
+        method,
+      };
+    }
+    metres.walked += result.walked;
+    metres.sShape += result.sShape;
+    metres.best += result.best;
+    if (result.exact) proven++;
     let row = pickers.get(tour.picker);
     if (!row) pickers.set(tour.picker, (row = { picker: tour.picker, tours: 0, picks: 0, walked: 0, best: 0 }));
     row.tours++;
     row.picks += tour.picks.length;
-    row.walked += walked;
-    row.best += best.length;
+    row.walked += result.walked;
+    row.best += result.best;
     onRoutes(t + 1, tours.length);
-    return { walked, sShape, best: best.length, bestOrder: best.order, exact: best.exact, method: best.method };
+    return result;
   });
 
-  // Carts. Without order ids nothing can be regrouped, and `tours` stays empty.
-  const canBatch = hasOrders(picks);
+  // Carts. With no orders to regroup, or no clock to say which ones start together, `tours` stays empty.
+  const withOrder = counted.reduce((n, p) => n + (p.order !== "" ? 1 : 0), 0);
+  const reason = input.noClock ? "no-clock" : withOrder === 0 || withOrder * 2 < counted.length ? "no-orders" : undefined;
+  const available = reason === undefined;
+  const sameCarts =
+    same && same.batching.available === available && same.params.cartOrders === params.cartOrders && same.params.batchWindowMin === params.batchWindowMin;
+  /** A trip's route as batching wants it: positions in the picks that are counted. */
+  const known = (t: number): BestRoute => {
+    const { best: length, bestOrder, exact } = routes[t];
+    if (!positions) return { length, order: bestOrder, exact };
+    const back = new Map(positions[t].map((k, i) => [k, i]));
+    return { length, order: bestOrder.map((k) => back.get(k)!), exact };
+  };
   const batchWith = (stage: Progress["stage"], from: Stop[], best: BestRoute[]) => {
     const report = progress(stage);
     report(0, 1);
-    const r = batch(
-      { layout, picks, tours, stopOf: from, best, cartOrders: params.cartOrders, batchWindowMin: params.batchWindowMin },
-      report,
-    );
+    const r = batch({ layout, picks, tours, stopOf: from, best, cartOrders: params.cartOrders, batchWindowMin: params.batchWindowMin }, report);
     report(1, 1);
     return r;
   };
-  const carts = canBatch
-    ? batchWith("batching", stopOf, results.map((r) => ({ length: r.best, order: r.bestOrder, exact: r.exact })))
-    : { tours: [], total: metres.best };
+  let carts = { tours: [] as AuditResult["batching"]["tours"], total: metres.best };
+  if (sameCarts) carts = { tours: same.batching.tours, total: same.metres.batched };
+  else if (available) carts = batchWith("batching", stopOf, tours.map((_, t) => known(t)));
   // Never worse by construction. min() only removes the rounding of a different order of adding.
   metres.batched = Math.min(carts.total, metres.best);
 
   // Slots.
-  const onSlots = progress("slotting");
-  onSlots(0, params.maxSwaps);
-  const slots = slot(
-    { layout, stops: input.stops, picks, tours, best: results.map((r) => r.best), maxSwaps: params.maxSwaps },
-    onSlots,
-  );
-  onSlots(params.maxSwaps, params.maxSwaps);
+  const sameSlots = same && same.params.maxSwaps === params.maxSwaps;
+  let slots = same?.slotting;
+  if (!sameSlots || !slots) {
+    const onSlots = progress("slotting");
+    onSlots(0, params.maxSwaps);
+    slots = slot({ layout, stops, picks, tours, best: routes.map((r) => r.best), maxSwaps: params.maxSwaps }, onSlots);
+    onSlots(params.maxSwaps, params.maxSwaps);
+  }
   metres.slotted = slots.curve[slots.curve.length - 1];
 
   // All together. Regrouping starts from the recorded tours after the swaps, so
   // it can't be worse than the swaps alone. It can be worse than carts alone,
   // because the swaps were chosen for the recorded tours and not for the carts.
-  // Then the honest figure is what one lever already gives, and that is reported.
-  let together = metres.slotted;
-  if (canBatch) {
-    const moved = stopsOfPicks(slots.stops);
-    const best = tours.map((tour) => routeBest(layout, stopsOf(tour, moved)));
-    together = batchWith("combined", moved, best).total;
+  // Then the honest figure is what carts alone already give, and combinedUses says so.
+  if (sameCarts && sameSlots) {
+    metres.combined = same.metres.combined;
+    metres.combinedUses = same.metres.combinedUses;
+  } else {
+    let together = metres.slotted;
+    if (available && slots.swaps.length > 0) {
+      const moved = stopsOfPicks(new Map(Object.entries(slots.stops)));
+      const best = tours.map((tour, t) =>
+        tour.picks.some((p) => moved[p] !== stopOf[p]) ? routeBest(layout, tour.picks.map((p) => moved[p])) : known(t),
+      );
+      together = Math.min(together, batchWith("combined", moved, best).total);
+    }
+    metres.combined = Math.min(together, metres.batched);
+    if (metres.combined < metres.best - EPS) {
+      if (slots.swaps.length === 0 || metres.batched <= together) metres.combinedUses = "carts";
+      else metres.combinedUses = together < metres.slotted - EPS ? "carts+slots" : "slots";
+    }
   }
-  metres.combined = Math.min(together, metres.batched, metres.slotted);
 
-  const distinct = (values: Iterable<string>): number => {
-    const set = new Set(values);
-    set.delete("");
-    return set.size;
-  };
-  let spanStart = Infinity;
-  let spanEnd = -Infinity;
-  const days = new Set<number>();
-  for (const { t } of picks) {
-    if (t < spanStart) spanStart = t;
-    if (t > spanEnd) spanEnd = t;
-    days.add(Math.floor(t / DAY));
-  }
+  const distinct = (values: string[]): number => new Set(values.filter((v) => v !== "")).size;
+  const times = Float64Array.from(counted, (p) => p.t).sort();
 
   return {
     counts: {
-      picks: picks.length,
+      picks: counted.length,
       tours: tours.length,
-      pickers: distinct(picks.map((p) => p.picker)),
-      orders: distinct(picks.map((p) => p.order)),
-      skus: distinct(picks.map((p) => p.sku)),
-      locations: distinct(picks.map((p) => p.loc)),
-      days: days.size,
-      spanStart: picks.length > 0 ? spanStart : 0,
-      spanEnd: picks.length > 0 ? spanEnd : 0,
+      pickers: distinct(counted.map((p) => p.picker)),
+      orders: distinct(counted.map((p) => p.order)),
+      skus: distinct(counted.map((p) => p.sku)),
+      locations: distinct(counted.map((p) => p.loc)),
+      days: input.noClock ? Math.min(1, times.length) : workingDays(times),
+      dropped,
+      spanStart: times[0] ?? 0,
+      spanEnd: times[times.length - 1] ?? 0,
     },
     metres,
     exactShare: tours.length > 0 ? proven / tours.length : 1,
-    tours: results,
+    tours: routes,
     batching: {
-      available: input.picks.some((p) => p.order !== ""),
+      available,
+      ...(reason && { reason }),
       tours: carts.tours,
       alreadyBatched: tours.filter((t) => t.orders.length > 1).length * 2 > tours.length,
     },
     slotting: slots,
     pickers: [...pickers.values()],
+    params,
     ms: performance.now() - began,
   };
+}
+
+function checked(params: AuditParams): AuditParams {
+  const or = (key: keyof AuditParams): number => Math.max(0, Number.isFinite(params[key]) ? params[key] : DEFAULT_PARAMS[key]);
+  return { cartOrders: or("cartOrders"), batchWindowMin: or("batchWindowMin"), maxSwaps: Math.floor(or("maxSwaps")) };
+}
+
+/** See AuditResult.counts.days. `times` are in order. */
+function workingDays(times: Float64Array): number {
+  let days = 0;
+  for (let i = 0; i < times.length; ) {
+    let end = i;
+    while (end + 1 < times.length && times[end + 1] - times[end] < PAUSE) end++;
+    days += Math.max(1, Math.ceil((times[end] - times[i]) / (24 * HOUR)));
+    i = end + 1;
+  }
+  return days;
 }

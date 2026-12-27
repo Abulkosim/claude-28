@@ -106,7 +106,7 @@ export interface Route {
 export interface AuditParams {
   /** Batching lever: most orders one cart can take. */
   cartOrders: number;
-  /** Batching lever: orders can share a cart only if they start within this many minutes. */
+  /** Batching lever: orders can share a cart only if they all start within this many minutes of the first of them. */
   batchWindowMin: number;
   /** Slotting lever: how many swaps to propose at most. */
   maxSwaps: number;
@@ -120,11 +120,14 @@ export const DEFAULT_PARAMS: AuditParams = {
 
 export interface AuditInput {
   layout: Layout;
-  /** Location code to stop. A pick whose loc is missing here is not in `picks`. */
+  /** Location code to stop. A pick whose loc is missing here is left out, see counts.dropped. */
   stops: Record<string, Stop>;
   picks: Pick[];
   tours: Tour[];
+  /** A setting that is not a finite number falls back to its default. */
   params: AuditParams;
+  /** True when `t` only keeps the order of the rows, because the file has no time of day. */
+  noClock?: boolean;
 }
 
 export interface TourResult {
@@ -134,7 +137,7 @@ export interface TourResult {
   sShape: number;
   /** Metres with the best order found. */
   best: number;
-  /** Visiting order for `best`: a permutation of positions in tour.picks. */
+  /** Visiting order for `best`: a permutation of positions in tour.picks, without those of dropped picks. */
   bestOrder: number[];
   /** True when `best` is proven shortest. */
   exact: boolean;
@@ -179,8 +182,14 @@ export interface AuditResult {
     orders: number;
     skus: number;
     locations: number;
-    /** Distinct calendar days that have picks. */
+    /**
+     * Working days. The log is cut where nobody picks for 4 hours or more, and each
+     * stretch counts as one day, or as one for every 24 hours begun. A night shift
+     * is 1, four day shifts are 4, four days around the clock are 4. 1 with noClock.
+     */
     days: number;
+    /** Picks left out: the time is not a number, or the location has no place on the floor. */
+    dropped: number;
     spanStart: number;
     spanEnd: number;
   };
@@ -195,28 +204,36 @@ export interface AuditResult {
     batched: number;
     /** Same tours, best order, after the proposed swaps. */
     slotted: number;
-    /** Swaps, then re-batched, best order. */
+    /** Swaps, then re-batched, best order. When one lever alone gives less walking, that one. */
     combined: number;
+    /** What `combined` is made of. "carts": the swaps add nothing to the carts and are not in it. */
+    combinedUses: "carts+slots" | "carts" | "slots" | "none";
   };
   /** Share of tours (0..1) whose best route is proven shortest. */
   exactShare: number;
   /** One per input tour, same order. */
   tours: TourResult[];
   batching: {
-    /** False when the log has no order ids, so there is nothing to put on a shared cart. */
+    /** False when carts can't be planned from this log. `reason` says why. */
     available: boolean;
+    /** "no-clock": see AuditInput.noClock. "no-orders": fewer than half of the picks have an order id. */
+    reason?: "no-orders" | "no-clock";
     tours: BatchTour[];
     /** True when the log already carries more than one order on most tours. */
     alreadyBatched: boolean;
   };
   slotting: {
     swaps: Swap[];
-    /** curve[k] is the `best` total after the first k swaps. curve[0] === metres.best. */
+    /** curve[k] is the total after the first k swaps: metres.best less the gains so far. */
     curve: number[];
     /** Location to stop after all swaps. */
     stops: Record<string, Stop>;
+    /** False when a trip touched by a swap could not be proven, so the gains are estimates. Only with 5 blocks or more. */
+    exact: boolean;
   };
   pickers: PickerResult[];
+  /** The settings these numbers were counted with, after replacing any that were not numbers. */
+  params: AuditParams;
   /** How long the audit took, milliseconds. */
   ms: number;
 }
@@ -229,6 +246,18 @@ export interface Progress {
 
 // ───────────────────────────── reading a file ─────────────────────────────
 
+export interface SheetInfo {
+  name: string;
+  /** Its rows are in this table. */
+  read: boolean;
+  /** Hidden in Excel. */
+  hidden: boolean;
+  /** Rows with data, the header not counted. */
+  rows: number;
+  /** It has a location column and a time or a date, so it could be a pick log. */
+  log: boolean;
+}
+
 export interface Table {
   headers: string[];
   rows: string[][];
@@ -237,8 +266,10 @@ export interface Table {
     /** For text files. */
     delimiter?: string;
     encoding?: string;
-    /** For xlsx. */
+    /** For xlsx: the sheet that was read (the first one, when several were read). */
     sheet?: string;
+    /** For xlsx: every sheet in the workbook, in order. */
+    sheets?: SheetInfo[];
     /** 0-based index of the header line in the file. */
     headerRow: number;
     totalRows: number;
@@ -342,9 +373,77 @@ export interface PicksBuild {
   issues: Issue[];
   /** How timestamps were read, for the person to check: e.g. "day.month.year". */
   timeFormat: string | null;
+  /** False when the file gives no time of day: `t` then only keeps the order of the rows. */
+  clock?: boolean;
 }
 
 export interface TourOptions {
   /** With no tour or order column, a new tour starts after a gap this long. Minutes. */
   gapMin: number;
+  /** False when the times are only row order (see PicksBuild.clock), so gaps mean nothing. */
+  clock?: boolean;
+}
+
+// ───────────────────────────── doubts ─────────────────────────────
+
+/**
+ * What can be wrong with a reading that raised no error. `n`, `m` and
+ * `example` are the numbers and the name for the sentence.
+ */
+export type DoubtKind =
+  /** stop. "There is no time column, so we don't know the order of the picks." */
+  | "no-time"
+  /** stop. "There is no picker, order or trip column, so trips were cut by pauses alone." */
+  | "no-trip-column"
+  /** stop. "Half of the {n} trips have {m} picks or more. That is a whole shift, not one walk." */
+  | "giant-trips"
+  /** stop. "{n} of {m} trips have one pick. The order or trip column is probably not what it seems." */
+  | "one-pick-trips"
+  /** stop. "In {n} of {m} trips every line has the same time, so the log doesn't show the walking order." */
+  | "no-walk-order"
+  /** stop. "None of the {n} rows could be placed on a floor." */
+  | "nothing-placed"
+  /** stop over 400 m, else warn. "An aisle comes out {n} m long. The bay is probably another part of the code." */
+  | "deep-floor"
+  /** warn. "Only {n} of {m} bay positions are ever used. The bay is probably another part of the code." */
+  | "sparse-bays"
+  /** warn. "The {n} locations are scattered over a floor of {m}. The codes may not name real aisles and bays." */
+  | "sparse-floor"
+  /** warn. "The floor comes out as {n} aisles that are only {m} bays deep. The aisle and the bay may be swapped." */
+  | "short-aisles"
+  /** stop over half, else warn. "{n} of {m} locations look like dates, such as {example}. Excel may have changed them." */
+  | "date-locations"
+  /** warn. "Locations such as {example} are plain running numbers. They don't show an aisle and a bay." */
+  | "opaque-locations"
+  /** stop over half, else warn. "{n} of {m} rows were left out." The example, when there is one, is a location that doesn't fit. */
+  | "many-left-out"
+  /** warn. "Blank cells were filled from the row above, on {n} rows: {example}." The example names the columns. */
+  | "filled-down"
+  /** warn. "The column {example} has {n} different values. Every row was counted as a pick." */
+  | "mixed-rows"
+  /** warn. "The workbook has {n} other sheets that look like logs. We read {example}." */
+  | "other-sheets"
+  /** warn. "We read {n} sheets with the same columns as one log: {example}." */
+  | "sheets-joined"
+  /** warn. "We read the sheet {example}, which is not the first one." */
+  | "not-first-sheet"
+  /** warn. "{n} trips carry several orders that were picked in turns. We counted them as one walk." */
+  | "orders-merged"
+  /** warn. "The column {example} is not used for trips: its numbers change on every row, or several people share them." */
+  | "trip-column-ignored"
+  /** warn. "Dates come in two styles: {n} rows with the day first, {m} with the month first." */
+  | "mixed-dates"
+  /** warn. "{n} rows have a negative quantity, such as {example}. They are returns, so they were left out." */
+  | "returns"
+  /** warn, from the audit. "{n}% of the walk comes out as wasted. That is unusually high. Check the reading." */
+  | "high-waste";
+
+/** Something about the reading that makes the result unsafe to trust. */
+export interface Doubt {
+  kind: DoubtKind;
+  /** "stop": the headline would mislead, so the person must look first. "warn": count, but say this beside the result. */
+  level: "stop" | "warn";
+  n?: number;
+  m?: number;
+  example?: string;
 }

@@ -3,10 +3,11 @@ import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { routeLength } from "../layout";
 import type { Layout, Route, Stop } from "../types";
+import { stateCount, sweepLength } from "./blocks";
 import { heldKarp } from "./heldKarp";
-import { bestLength, routeBest, routeRecorded, routeSShape } from "./index";
+import { measureBest, routeBest, routeRecorded, routeSShape } from "./index";
 import { localSearch } from "./localSearch";
-import { ratliffRosenthal, ratliffRosenthalLength } from "./ratliffRosenthal";
+import { joinedLength, ratliffRosenthal, ratliffRosenthalLength, sweepOrder } from "./ratliffRosenthal";
 
 interface Case {
   layout: Layout;
@@ -110,6 +111,28 @@ describe("Ratliff-Rosenthal", () => {
     );
   }, 60_000);
 
+  it("two sorted trips joined measure the same as one trip with all the stops", async () => {
+    await fc.assert(
+      fc.property(cases({ blocks: [1, 1], aisles: 14, stops: [0, 90] }), fc.nat(90), (c, cut) => {
+        const a = sweepOrder(c.layout, c.stops.slice(0, cut));
+        const b = sweepOrder(c.layout, c.stops.slice(cut));
+        near(joinedLength(c.layout, a, b), ratliffRosenthalLength(c.layout, c.stops));
+      }),
+      { numRuns: 2000 },
+    );
+  });
+
+  it("a whole shift in one trip: hundreds of stops in an aisle", () => {
+    const layout: Layout = { aisles: 9, aislePitch: 3, crossAisles: [0, 40], depotAisle: 4, aisleWidth: 1, crossAisleWidth: 2 };
+    const stops = Array.from({ length: 3000 }, (_, i) => ({ aisle: (i * i) % 9, y: (i * 7919) % 41 }));
+    const r = ratliffRosenthal(layout, stops);
+    checkRoute({ layout, stops }, r);
+    expect(r.exact).toBe(true);
+    // Repeats cost nothing, so one pick at each place must come out the same.
+    const once = [...new Map(stops.map((s) => [`${s.aisle}:${s.y}`, s])).values()];
+    near(r.length, ratliffRosenthal(layout, once.reverse()).length);
+  });
+
   it("on long trips: a real order of the proven length, never beaten by local search", async () => {
     await fc.assert(
       fc.property(cases({ blocks: [1, 1], aisles: 30, stops: [20, 150] }), (c) => {
@@ -145,6 +168,39 @@ describe("Ratliff-Rosenthal", () => {
   });
 });
 
+describe("the sweep over several blocks", () => {
+  for (const [blocks, runs] of [[2, 6000], [3, 4000], [4, 400]] as const) {
+    it(`gives the length Held-Karp proves, ${blocks} blocks`, async () => {
+      await fc.assert(
+        fc.property(cases({ blocks: [blocks, blocks], aisles: 10, stops: [0, 9] }), (c) => {
+          near(sweepLength(c.layout, c.stops), heldKarp(c.layout, c.stops).length);
+        }),
+        { numRuns: runs },
+      );
+    }, 60_000);
+  }
+
+  it("on long trips: never beaten by local search, and close below it", async () => {
+    let found = 0;
+    let proven = 0;
+    await fc.assert(
+      fc.property(cases({ blocks: [2, 3], aisles: 14, stops: [13, 60] }), (c) => {
+        const a = localSearch(c.layout, c.stops).length;
+        const b = sweepLength(c.layout, c.stops);
+        expect(b).toBeLessThanOrEqual(a + 1e-6);
+        found += a;
+        proven += b;
+      }),
+      { numRuns: 400 },
+    );
+    expect(found / proven).toBeLessThan(1.05);
+  }, 60_000);
+
+  it("tells equal states apart from different ones: the number of states stays put", () => {
+    expect([3, 4, 5].map(stateCount)).toEqual([24, 112, 568]);
+  });
+});
+
 describe("every method", () => {
   for (const [name, blocks] of [["single block", [1, 1]], ["several blocks", [2, 4]]] as const) {
     it(`gives a full order with its own length, and best is never worse, ${name}`, async () => {
@@ -157,7 +213,10 @@ describe("every method", () => {
           expect(recorded.order).toEqual(c.stops.map((_, i) => i));
           expect(best.length).toBeLessThanOrEqual(sShape.length + 1e-6);
           expect(best.length).toBeLessThanOrEqual(recorded.length + 1e-6);
-          near(bestLength(c.layout, c.stops), best.length);
+          const measured = measureBest(c.layout, c.stops);
+          expect(measured.length).toBeLessThanOrEqual(best.length + 1e-6);
+          if (best.exact) near(measured.length, best.length);
+          if (best.exact) expect(measured.order).toBeNull();
           expect(best.exact).toBe(best.method !== "local-search");
           expect(routeBest(c.layout, c.stops)).toEqual(best);
         }),
@@ -165,6 +224,19 @@ describe("every method", () => {
       );
     }, 60_000);
   }
+
+  it("regression: a pick at the door does not leave the best route longer than the S-shape", () => {
+    // The door pick changes which side the S-shape starts from. The search used
+    // to start from the S-shape without it, and ended 6.8 m longer.
+    const layout: Layout = { aisles: 6, aislePitch: 3.4, crossAisles: [0, 20, 40], depotAisle: 5, aisleWidth: 1, crossAisleWidth: 1 };
+    const stops = [
+      [0, 15], [0, 19], [5, 25], [2, 23], [4, 29], [1, 5], [3, 27], [4, 25], [3, 13], [1, 13], [5, 0], [1, 1], [3, 9], [5, 0], [0, 1],
+    ].map(([aisle, y]) => ({ aisle, y }));
+    const best = routeBest(layout, stops);
+    checkRoute({ layout, stops }, best);
+    expect(best.method).toBe("local-search");
+    expect(best.length).toBeLessThanOrEqual(routeSShape(layout, stops).length + 1e-6);
+  });
 
   it("no stops: nothing walked", async () => {
     for (const crossAisles of [[0, 20], [0, 10, 20]]) {

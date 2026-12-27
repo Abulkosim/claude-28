@@ -7,7 +7,9 @@ import { cellTally } from "./tally";
 import { bandParts, Bands, bandWidth } from "./bands";
 import { bayLength, rackCells } from "./heat";
 import { project, rackSplit } from "./project";
-import { layTrip, pathOf } from "./trip";
+import { blockRoute, layTrip, numbersText, pathOf, placeNumbers, ticks } from "./trip";
+import { Labels } from "./text";
+import { THEMES } from "./theme";
 import { advance } from "./useReplay";
 
 const specs = {
@@ -322,6 +324,69 @@ describe.each(Object.entries(specs))("%s", (_name, spec) => {
       for (const m of trip.walked.marks) expect(trip.walked.strokes[m.stroke].line).toBe(m.aisle);
     }
   });
+
+  it("prints every stop number of every trip in some label, on a desktop and on a phone", () => {
+    // Digits in the page's 13 px semibold are close to 0.6 of the size wide.
+    const ctx = { font: "", measureText: (t: string) => ({ width: t.length * 0.6 * 26 }) } as unknown as CanvasRenderingContext2D;
+    for (const [width, maxHeight] of [[1296, 560], [350, undefined]] as const) {
+      const p = project(c.input.layout, width, 2, { nameWidth: 16, doorWidth: 30, maxHeight });
+      for (let k = 0; k < Math.min(150, c.input.tours.length); k++) {
+        const trip = layTrip(s, k);
+        for (const view of ["walked", "best"] as const) {
+          const { segs, stops } = pathOf(p, trip, trip[view]);
+          const labels = new Labels(ctx, p, THEMES.day, "x");
+          blockRoute(labels, segs, stops, ticks(segs, stops, 2), 2);
+          const printed = placeNumbers(labels, stops, 2);
+          const all = Array.from({ length: c.input.tours[k].picks.length }, (_, i) => i + 1);
+          expect(printed.flatMap((l) => l.nums).sort((a, b) => a - b), `trip ${k} ${view} at ${width}`).toEqual(all);
+          for (const { text, nums } of printed) {
+            const more = / \+(\d+)$/.exec(text);
+            // Shortened labels say how many they leave out; the others show them all.
+            if (more) expect(text.split(", ").length + Number(more[1])).toBe(nums.length);
+            else expect(text).toBe(numbersText(nums));
+          }
+        }
+      }
+    }
+  });
+
+  it("keeps direction ticks clear of each other and of the stops", () => {
+    for (const width of [350, 900]) {
+      const p = project(c.input.layout, width, 2, { nameWidth: 16, doorWidth: 30 });
+      for (let k = 0; k < Math.min(60, c.input.tours.length); k++) {
+        const trip = layTrip(s, k);
+        const { segs, stops } = pathOf(p, trip, trip.walked);
+        const marks = ticks(segs, stops, 2);
+        marks.forEach((a, i) => {
+          for (const b of [...stops, ...marks.slice(i + 1)]) expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(48);
+        });
+      }
+    }
+  });
+
+  it("never draws more than two lines side by side, and says how many walks each stands for", () => {
+    for (let k = 0; k < Math.min(60, c.input.tours.length); k++) {
+      const { strokes, repeats } = layTrip(s, k).walked;
+      const all = strokes.flatMap((q) => q.pieces.map((e) => ({ ...e, line: q.line })));
+      for (const line of new Set(all.map((q) => q.line))) {
+        const pieces = all.filter((q) => q.line === line);
+        const cuts = [...new Set(pieces.flatMap((q) => [q.a, q.b]))].sort((a, b) => a - b);
+        for (let i = 0; i + 1 < cuts.length; i++) {
+          const mid = (cuts[i] + cuts[i + 1]) / 2;
+          const on = (q: { a: number; b: number }) => mid > Math.min(q.a, q.b) && mid < Math.max(q.a, q.b);
+          const here = pieces.filter(on);
+          const lanes = new Set(here.map((q) => q.lane));
+          expect(lanes.size).toBeLessThanOrEqual(2);
+          for (const lane of lanes) {
+            const same = here.filter((q) => q.lane === lane);
+            // One lane is one colour, so a red line never hides a needed walk.
+            expect(new Set(same.map((q) => q.red)).size).toBe(1);
+            expect(repeats.find((q) => q.line === line && q.lane === lane && on(q))?.times ?? 1).toBe(same.length);
+          }
+        }
+      }
+    }
+  });
 });
 
 describe("size on the page", () => {
@@ -379,6 +444,27 @@ describe("band widths", () => {
       const full = bandParts(40 * dpr, 10 * dpr, dpr, 40 * dpr, true);
       expect(full.ink + full.gap + full.red).toBeCloseTo(40 * dpr, 9);
       expect(full.red / full.ink).toBeCloseTo(1 / 3, 9);
+    }
+  });
+
+  it("lets the busiest aisle fill its walkway but for a hair of floor, on one scale", () => {
+    for (const name of ["sample", "sixty"] as const) {
+      const made = makeCase({ ...CASES[name], picks: 4000 });
+      const bands = new Bands(buildShift(made.input, made.result));
+      for (const width of [350, 900, 1296]) {
+        const p = project(made.input.layout, width, 2);
+        const scale = bands.scale(p);
+        const drawn = bands.ghosts(Infinity, p).filter((b) => b.outer.length);
+        expect(scale.aisle).toBe(p.aisle - 4);
+        expect(scale.cross).toBe(p.cross - 4);
+        const across = p.turned ? 1 : 0;
+        const spans = drawn.slice(0, made.input.layout.aisles).map((b) => {
+          const v = b.outer.filter((_, i) => i % 2 === across);
+          return Math.max(...v) - Math.min(...v);
+        });
+        expect(Math.max(...spans)).toBeLessThanOrEqual(p.aisle - 4 + 0.01);
+        expect(Math.max(...spans)).toBeGreaterThan((p.aisle - 4) * 0.9);
+      }
     }
   });
 

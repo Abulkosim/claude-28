@@ -11,7 +11,8 @@ type Box = [number, number, number, number];
 export class Labels {
   private boxes: Box[] = [];
   private soft: Box[] = [];
-  private texts: [string, number, number, Rgb][] = [];
+  private lines: Box[] = [];
+  private texts: [string, number, number, Rgb, Rgb][] = [];
   private size: number;
 
   constructor(
@@ -33,12 +34,33 @@ export class Labels {
     this.boxes.push([x0, y0, x1, y1]);
   }
 
+  /** A drawn line. Labels beside dots keep off it where they can. */
+  line(x0: number, y0: number, x1: number, y1: number) {
+    this.lines.push([x0, y0, x1, y1]);
+  }
+
+  /** What is placed so far, to go `back` to when a set of labels doesn't work out. */
+  keep(): [number, number] {
+    return [this.boxes.length, this.texts.length];
+  }
+  back([boxes, texts]: [number, number]) {
+    this.boxes.length = boxes;
+    this.texts.length = texts;
+  }
+
   /**
-   * A label right beside a dot of radius r, or nowhere: a number that has
-   * wandered off is read with the wrong dot. `shown` false keeps its place
+   * A label right beside a dot of radius r, or nowhere (false): a number that
+   * has wandered off is read with the wrong dot. `shown` false keeps its place
    * without printing it, so numbers don't jump while a route is being drawn.
+   * `over` lets it cross drawn lines; `side` points the way it has to be, seen from the dot.
    */
-  beside(label: string, x: number, y: number, r: number, shown: boolean) {
+  beside(
+    label: string,
+    x: number,
+    y: number,
+    r: number,
+    { shown = true, over = false, colour = this.theme.ink, side }: { shown?: boolean; over?: boolean; colour?: Rgb; side?: [number, number] } = {},
+  ): boolean {
     const { ctx, p, size } = this;
     const { dpr } = p;
     ctx.font = `600 ${size}px ${this.font}`;
@@ -47,6 +69,7 @@ export class Labels {
     const [u0, v0] = [p.u0, Math.min(p.v0, p.v1)];
     const [u1, v1] = [p.u1, Math.max(p.v0, p.v1)];
     const [left, top, right, bottom] = p.turned ? [v0, u0, v1, u1] : [u0, v0, u1, v1];
+    const hits = (box: Box) => (o: Box) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1];
     for (const gap of [3.5, 5.5]) {
       const g = r + gap * dpr;
       const near = r + 1.5 * dpr;
@@ -66,13 +89,15 @@ export class Labels {
       ];
       for (const [tx, ty] of p.turned ? [...ends, ...corners, ...sides] : [...sides, ...corners, ...ends]) {
         const box: Box = [tx, ty - cap, tx + w, ty];
+        if (side && (tx + w / 2 - x) * side[0] + (ty - cap / 2 - y) * side[1] <= r) continue;
         if (box[0] < left || box[1] < top || box[2] > right || box[3] > bottom) continue;
-        if (this.boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) continue;
+        if (this.boxes.some(hits(box)) || (!over && this.lines.some(hits(box)))) continue;
         this.boxes.push([box[0] - 2 * dpr, box[1] - 2 * dpr, box[2] + 2 * dpr, box[3] + 2 * dpr]);
-        if (shown) this.texts.push([label, tx, ty, this.ground((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)]);
-        return;
+        if (shown) this.texts.push([label, tx, ty, this.ground((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), colour]);
+        return true;
       }
     }
+    return false;
   }
 
   /** What is under a spot between the cross aisles: a walkway or a rack. */
@@ -116,7 +141,7 @@ export class Labels {
     const best = free.find((at) => !this.soft.some(meets(boxAt(at)))) ?? free[0];
     if (!best) return;
     this.boxes.push(boxAt(best));
-    this.texts.push([label, best[0], best[1], this.theme.rack]);
+    this.texts.push([label, best[0], best[1], this.theme.rack, this.theme.ink]);
   }
 
   /** Print what was placed since the last call. */
@@ -131,8 +156,10 @@ export class Labels {
       ctx.strokeStyle = css(ground);
       ctx.strokeText(s, x, y);
     }
-    ctx.fillStyle = css(theme.ink);
-    for (const [s, x, y] of this.texts) ctx.fillText(s, x, y);
+    for (const [s, x, y, , colour] of this.texts) {
+      ctx.fillStyle = css(colour);
+      ctx.fillText(s, x, y);
+    }
     this.texts = [];
   }
 }

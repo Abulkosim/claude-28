@@ -8,15 +8,13 @@ import { cellTally, metresOf, type CellCounts } from "./tally";
  * part of the width is the share of that traffic that was wasted. Over the whole
  * map the red metres add up to walked minus best.
  *
- * Width is count^power. Straight proportion (1) would leave most aisles a
- * hairline beside the front cross aisle, which carries many times more. At
- * 0.65 four times the traffic is about two and a half times the width. With
- * many aisles even that leaves them a pixel wide, so the power goes down, no
- * further than 0.45, until the busiest aisle fills half its walkway.
+ * Width is count^power. The busiest aisle fills its walkway, and the power is
+ * the one at which the busiest cross aisle, with many times the traffic, just
+ * fills its own. Straight proportion (1) would leave most aisles a hairline.
  */
-const POWER: [number, number] = [0.45, 0.65];
-/** Bands never take more than this share of a walkway. */
-const FILL = 0.9;
+const POWER: [number, number] = [0.35, 0.65];
+/** Floor left on either side of the widest band, CSS pixels. */
+const EDGE = 1;
 /** A change in width is spread over at most this far either side of the place where it happens. */
 const TAPER = 1.5; // metres
 
@@ -141,17 +139,13 @@ export class Bands {
 
   /** The same for both views and for every moment, so widths can be compared. */
   scale(p: Projection): Scale {
-    const aisle = p.aisle * FILL;
-    const cross = p.cross * FILL;
+    const aisle = Math.max(p.dpr, p.aisle - 2 * EDGE * p.dpr);
+    const cross = Math.max(p.dpr, p.cross - 2 * EDGE * p.dpr);
     const { busiest } = this;
-    const fit = Math.log(cross / (aisle / 2)) / Math.log(busiest.cross / busiest.aisle);
+    const fit = Math.log(cross / aisle) / Math.log(busiest.cross / busiest.aisle);
     const power = busiest.cross > busiest.aisle ? Math.min(POWER[1], Math.max(POWER[0], fit)) : POWER[1];
-    return {
-      power,
-      aisle,
-      cross,
-      k: Math.min(aisle / busiest.aisle ** power, cross / busiest.cross ** power),
-    };
+    // Where even the lowest power is too much for the cross aisle, the aisles win and it is drawn full.
+    return { power, aisle, cross, k: aisle / busiest.aisle ** power };
   }
 
   /** Width of every cell's band and of the red in it, eased along the aisles. */

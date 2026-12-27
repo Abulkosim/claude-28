@@ -1,5 +1,5 @@
 import type { Projection } from "./project";
-import { css, type Rgb, type Theme } from "./theme";
+import { css, type Theme } from "./theme";
 import type { Runs, Shift } from "./shift";
 import type { Labels } from "./text";
 
@@ -7,22 +7,32 @@ type Ctx = CanvasRenderingContext2D;
 
 /** CSS pixels. */
 const LINE = 2;
-const LANE = 4.5;
-const LANES = 3;
+/** Between the two lanes of a walkway. */
+const LANE = 5;
 const DOT = 2.75;
-const END = 4.25;
-/** Direction ticks: how far apart, and how much clear line one needs either side. */
-const TICK_EVERY = 95;
-const TICK_CLEAR = 11;
+/** Direction ticks: one per straight stretch, another for every so much more of it, and the room each has to itself. */
+const TICK_EVERY = 320;
+const TICK_ROOM = 24;
+const TICK_DOOR = 30;
+/** Passes that share a lane share its ticks: none within this of another on the same line. */
+const TICK_SAME = 150;
+
+/** A walk along one line in one direction, over a stretch where nothing about it changes. */
+interface Piece {
+  a: number;
+  b: number;
+  red: boolean;
+  lane: -1 | 0 | 1;
+  /** Every pass that shares this lane here goes the same way. */
+  oneWay: boolean;
+}
 
 /** A straight walk in one direction along one line, stops on the way included. */
 interface Stroke {
   line: number;
   a: number;
   b: number;
-  parts: { a: number; b: number; red: boolean }[];
-  /** Place among the strokes of this route that overlap it on its line. */
-  slot: number;
+  pieces: Piece[];
 }
 
 interface Mark {
@@ -30,7 +40,18 @@ interface Mark {
   stroke: number;
   at: number;
   aisle: number;
-  label: string;
+  /** Every place in the order this location has: 13, 19 and 21. */
+  nums: number[];
+}
+
+/** A stretch of one lane that was walked more than once. */
+interface Repeat {
+  line: number;
+  a: number;
+  b: number;
+  lane: -1 | 0 | 1;
+  times: number;
+  red: boolean;
 }
 
 interface Route {
@@ -38,8 +59,7 @@ interface Route {
   marks: Mark[];
   /** Stroke of each run, counted from the trip's first. */
   strokeOf: number[];
-  /** How many strokes want to run side by side on each line. */
-  slots: Map<number, number>;
+  repeats: Repeat[];
 }
 
 export interface TripDrawing {
@@ -47,6 +67,102 @@ export interface TripDrawing {
   walked: Route;
   best: Route;
   aisles: number;
+}
+
+interface Pass {
+  stroke: number;
+  red: boolean;
+  dir: number;
+  lane: -1 | 0 | 1 | null;
+}
+
+/**
+ * At most two lines side by side, however often a walkway was walked. Two
+ * passes get a line each. From three on, the needed ones share one lane and
+ * the wasted ones the other, and a small "×3" says how many they are. The
+ * lanes are the ones the bands use: red on the right of aisles and on the outer
+ * side of cross aisles.
+ */
+function assignLanes(strokes: Stroke[]): Repeat[] {
+  const repeats: Repeat[] = [];
+  const byLine = new Map<number, number[]>();
+  strokes.forEach((s, i) => byLine.set(s.line, [...(byLine.get(s.line) ?? []), i]));
+  for (const [line, own] of byLine) {
+    const cuts = [...new Set(own.flatMap((i) => strokes[i].pieces.flatMap((q) => [q.a, q.b])))].sort((x, y) => x - y);
+    const cells = cuts.slice(1).map((hi, i) => {
+      const mid = (cuts[i] + hi) / 2;
+      const passes: Pass[] = [];
+      for (const stroke of own) {
+        const q = strokes[stroke].pieces.find((e) => mid > Math.min(e.a, e.b) && mid < Math.max(e.a, e.b));
+        if (q) passes.push({ stroke, red: q.red, dir: Math.sign(q.b - q.a), lane: null });
+      }
+      return { lo: cuts[i], hi, passes };
+    });
+    const settled = (c: { passes: Pass[] }) => c.passes.every((q) => q.lane !== null);
+    for (const { passes } of cells) {
+      if (passes.length > 2 || (passes.length === 2 && passes[0].red !== passes[1].red)) {
+        for (const q of passes) q.lane = q.red ? 1 : -1;
+      }
+    }
+    // The rest carry on in the lane they have next door, so lines don't hop.
+    const follow = (i: number, j: number) => {
+      const c = cells[i];
+      const next = cells[j];
+      if (!next || settled(c) || !settled(next)) return;
+      const lanes = c.passes.map((q) => next.passes.find((o) => o.stroke === q.stroke)?.lane ?? null);
+      if (c.passes.length === 1) c.passes[0].lane = lanes[0];
+      else {
+        const k = lanes.findIndex((l) => l !== null && l !== 0);
+        if (k < 0 || lanes[0] === lanes[1]) return;
+        c.passes[k].lane = lanes[k];
+        c.passes[1 - k].lane = lanes[k] === 1 ? -1 : 1;
+      }
+    };
+    for (let i = 1; i < cells.length; i++) follow(i, i - 1);
+    for (let i = cells.length - 2; i >= 0; i--) follow(i, i + 1);
+    cells.forEach((c, i) => {
+      follow(i, i - 1);
+      if (!settled(c)) c.passes.forEach((q, k) => (q.lane = k === 0 ? -1 : 1));
+    });
+    // Where one lane is all there is, it runs down the middle.
+    for (let i = 0; i < cells.length; ) {
+      let j = i;
+      while (j < cells.length && cells[j].passes.length) j++;
+      const all = cells.slice(i, j).flatMap((c) => c.passes);
+      if (new Set(all.map((q) => q.lane)).size === 1) for (const q of all) q.lane = 0;
+      i = Math.max(j, i + 1);
+    }
+
+    for (const lane of [-1, 0, 1] as const) {
+      let last: Repeat | null = null;
+      for (const c of cells) {
+        const here = c.passes.filter((q) => q.lane === lane);
+        if (here.length < 2) last = null;
+        else if (last && last.times === here.length && last.red === here[0].red) last.b = c.hi;
+        else repeats.push((last = { line, a: c.lo, b: c.hi, lane, times: here.length, red: here[0].red }));
+      }
+    }
+
+    for (const i of own) {
+      const s = strokes[i];
+      const mine = cells.flatMap((c) => {
+        const q = c.passes.find((o) => o.stroke === i);
+        if (!q) return [];
+        const oneWay = c.passes.every((o) => o.lane !== q.lane || o.dir === q.dir);
+        return [{ a: c.lo, b: c.hi, red: q.red, lane: q.lane!, oneWay }];
+      });
+      const forward = s.b > s.a;
+      if (!forward) mine.reverse();
+      s.pieces = [];
+      for (const c of mine) {
+        const [a, b] = forward ? [c.a, c.b] : [c.b, c.a];
+        const end = s.pieces[s.pieces.length - 1];
+        if (end && end.red === c.red && end.lane === c.lane && end.oneWay === c.oneWay) end.b = b;
+        else s.pieces.push({ ...c, a, b });
+      }
+    }
+  }
+  return repeats;
 }
 
 function routeOf(shift: Shift, r: Runs, k: number, order: number[] | null): Route {
@@ -60,28 +176,17 @@ function routeOf(shift: Shift, r: Runs, k: number, order: number[] | null): Rout
     const b = pos[r.to[i]];
     const red = r.waste[i] > 0;
     const s = strokes[strokes.length - 1];
+    const piece: Piece = { a, b, red, lane: 0, oneWay: true };
     if (s && s.line === r.line[i] && Math.sign(s.b - s.a) === Math.sign(b - a)) {
-      const part = s.parts[s.parts.length - 1];
-      if (part.red === red) part.b = b;
-      else s.parts.push({ a, b, red });
+      s.pieces.push(piece);
       s.b = b;
-    } else strokes.push({ line: r.line[i], a, b, parts: [{ a, b, red }], slot: 0 });
+    } else strokes.push({ line: r.line[i], a, b, pieces: [piece] });
     atLeg[r.leg[i]] = strokes.length - 1;
     strokeOf.push(strokes.length - 1);
   }
+  const repeats = assignLanes(strokes);
 
-  // Strokes that overlap on a line each get a slot, so there and back are two lines.
-  const slots = new Map<number, number>();
-  strokes.forEach((s, i) => {
-    const lo = Math.min(s.a, s.b);
-    const hi = Math.max(s.a, s.b);
-    const beside = strokes.slice(0, i).filter((o) => o.line === s.line && Math.min(o.a, o.b) <= hi && Math.max(o.a, o.b) >= lo);
-    while (beside.some((o) => o.slot === s.slot)) s.slot++;
-    slots.set(s.line, Math.max(slots.get(s.line) ?? 0, s.slot + 1));
-  });
-
-  // One number per place. A place picked twice shows both visits: "3, 9".
-  const byPlace = new Map<string, { nums: number[]; mark: Mark }>();
+  const byPlace = new Map<string, Mark>();
   let at = 0;
   for (let i = 0; i < stops.length; i++) {
     at = atLeg[i] ?? at;
@@ -89,21 +194,9 @@ function routeOf(shift: Shift, r: Runs, k: number, order: number[] | null): Rout
     const key = `${s.aisle}|${s.y}`;
     const old = byPlace.get(key);
     if (old) old.nums.push(i + 1);
-    else byPlace.set(key, { nums: [i + 1], mark: { stroke: at, at: s.y, aisle: s.aisle, label: "" } });
+    else byPlace.set(key, { nums: [i + 1], stroke: at, at: s.y, aisle: s.aisle });
   }
-  const marks: Mark[] = [];
-  for (const { nums, mark } of byPlace.values()) {
-    const groups: string[] = [];
-    for (let i = 0; i < nums.length; ) {
-      let j = i;
-      while (j + 1 < nums.length && nums[j + 1] === nums[j] + 1) j++;
-      groups.push(i === j ? `${nums[i]}` : `${nums[i]}–${nums[j]}`);
-      i = j + 1;
-    }
-    mark.label = groups.slice(0, 2).join(", ");
-    marks.push(mark);
-  }
-  return { strokes, marks, strokeOf, slots };
+  return { strokes, marks: [...byPlace.values()], strokeOf, repeats };
 }
 
 export function layTrip(shift: Shift, k: number): TripDrawing {
@@ -115,12 +208,15 @@ export function layTrip(shift: Shift, k: number): TripDrawing {
   };
 }
 
+type Spot = [number, number];
+
 interface Seg {
   x0: number;
   y0: number;
   x1: number;
   y1: number;
   red: boolean;
+  oneWay: boolean;
   /** Walked before this piece, and its length, device pixels. */
   d: number;
   len: number;
@@ -128,68 +224,63 @@ interface Seg {
   stroke: number;
 }
 
-/** Where each stroke runs on the canvas: in its own lane, never outside its walkway. */
-function lanes(p: Projection, trip: TripDrawing, route: Route) {
+/** A place on a line, in one of its lanes. Never outside its walkway. */
+function laneSpot(p: Projection, aisles: number, line: number, lane: number, along: number): Spot {
   const { dpr, layout } = p;
-  const offset = (s: Stroke) => {
-    const room = (s.line < trip.aisles ? p.aisle : p.cross) - (LINE + 1) * dpr;
-    const fit = Math.max(1, Math.min(LANES, 1 + Math.floor(room / (LANE * dpr))));
-    const n = Math.min(fit, route.slots.get(s.line) ?? 1);
-    // More passes than lanes: the later ones share, rather than fill the walkway solid.
-    return (((s.slot % n) - (n - 1) / 2) * LANE * dpr) / p.s;
-  };
-  const upright = (s: Stroke) => s.line < trip.aisles;
-  const spot = (s: Stroke, along: number, o = offset(s)): [number, number] => {
-    const [u, v] = upright(s)
-      ? [s.line * layout.aislePitch, along]
-      : [along, layout.crossAisles[s.line - trip.aisles]];
-    const px = o * p.s;
-    // Lanes are pixels, so they are added after the projection, whichever way it is turned.
-    const x = p.x(u, v);
-    const y = p.y(u, v);
-    return upright(s) !== p.turned ? [x + px, y] : [x, y - px * (p.turned ? -1 : 1)];
-  };
-  return { spot, upright };
+  const aisle = line < aisles;
+  const room = (aisle ? p.aisle : p.cross) - (LINE + 1) * dpr;
+  // The front cross aisle's outer side is towards the door, every other one's towards the back.
+  const o = (lane * Math.max(0, Math.min(LANE * dpr, room)) * (line === aisles ? -1 : 1)) / 2;
+  const [u, v] = aisle ? [line * layout.aislePitch, along] : [along, layout.crossAisles[line - aisles]];
+  const x = p.x(u, v);
+  const y = p.y(u, v);
+  // Lanes are pixels, so they are added after the projection, whichever way it is turned.
+  return aisle !== p.turned ? [x + o, y] : [x, y - o * (p.turned ? -1 : 1)];
 }
+
+const pieceAt = (s: Stroke, along: number) =>
+  s.pieces.find((q) => along >= Math.min(q.a, q.b) && along <= Math.max(q.a, q.b)) ?? s.pieces[s.pieces.length - 1];
 
 /** The route as one unbroken line of pieces, from the door and back to it. */
 export function pathOf(p: Projection, trip: TripDrawing, route: Route) {
-  const { spot, upright } = lanes(p, trip, route);
   const { strokes } = route;
+  const { aisles } = trip;
   const segs: Seg[] = [];
   let total = 0;
   let stroke = 0;
-  const add = ([x0, y0]: [number, number], [x1, y1]: [number, number], red: boolean) => {
+  const add = ([x0, y0]: Spot, [x1, y1]: Spot, { red, oneWay }: Piece) => {
     const len = Math.abs(x1 - x0) + Math.abs(y1 - y0);
     if (len === 0) return;
-    segs.push({ x0, y0, x1, y1, red, d: total, len, stroke });
+    segs.push({ x0, y0, x1, y1, red, oneWay, d: total, len, stroke });
     total += len;
   };
-  /** Where two strokes on different lines meet: each one's own lane. */
-  const corner = (a: Stroke, along: number, b: Stroke): [number, number] => {
-    const [ax, ay] = spot(a, along);
-    const [bx, by] = spot(b, b === strokes[strokes.indexOf(a) + 1] ? b.a : b.b);
-    // A line drawn vertically on the canvas fixes x, the other one fixes y.
-    return upright(a) !== p.turned ? [ax, by] : [bx, ay];
-  };
+  const upright = (s: Stroke) => s.line < aisles;
+  const head = (s: Stroke) => laneSpot(p, aisles, s.line, s.pieces[0].lane, s.a);
+  const tail = (s: Stroke) => laneSpot(p, aisles, s.line, s.pieces[s.pieces.length - 1].lane, s.b);
+  /** Where two strokes on different lines meet: each one's own lane. A line drawn upright on the canvas fixes x, the other y. */
+  const corner = (s: Stroke, mine: Spot, other: Spot): Spot => (upright(s) !== p.turned ? [mine[0], other[1]] : [other[0], mine[1]]);
   strokes.forEach((s, i) => {
     stroke = i;
     const prev = strokes[i - 1];
     const next = strokes[i + 1];
-    const start = prev && upright(prev) !== upright(s) ? corner(s, s.a, prev) : spot(s, s.a);
-    const end = next && upright(next) !== upright(s) ? corner(s, s.b, next) : spot(s, s.b);
+    const start = prev && upright(prev) !== upright(s) ? corner(s, head(s), tail(prev)) : head(s);
+    const end = next && upright(next) !== upright(s) ? corner(s, tail(s), head(next)) : tail(s);
+    const { pieces } = s;
     // The door is in the middle of the walkway; step out to this stroke's lane. Turning round is a step across.
-    if (!prev) add(spot(s, s.a, 0), start, s.parts[0].red);
-    else if (upright(prev) === upright(s)) add(spot(prev, prev.b), start, s.parts[0].red);
-    s.parts.forEach((q, j) =>
-      add(j === 0 ? start : spot(s, q.a), j === s.parts.length - 1 ? end : spot(s, q.b), q.red),
-    );
-    if (!next) add(end, spot(s, s.b, 0), s.parts[s.parts.length - 1].red);
+    if (!prev) add(laneSpot(p, aisles, s.line, 0, s.a), start, pieces[0]);
+    else if (upright(prev) === upright(s)) add(tail(prev), start, pieces[0]);
+    pieces.forEach((q, j) => {
+      const from = j === 0 ? start : laneSpot(p, aisles, s.line, q.lane, q.a);
+      const to = j === pieces.length - 1 ? end : laneSpot(p, aisles, s.line, q.lane, q.b);
+      if (j > 0) add(laneSpot(p, aisles, s.line, pieces[j - 1].lane, q.a), from, q);
+      add(from, to, q);
+    });
+    if (!next) add(end, laneSpot(p, aisles, s.line, 0, s.b), pieces[pieces.length - 1]);
   });
   const stops = route.marks.map((m) => {
-    const s = route.strokes[m.stroke];
-    const u = m.aisle * p.layout.aislePitch;
-    const [x, y] = s && s.line === m.aisle ? spot(s, m.at) : [p.x(u, m.at), p.y(u, m.at)];
+    const s = strokes[m.stroke];
+    const lane = s && s.line === m.aisle ? pieceAt(s, m.at).lane : 0;
+    const [x, y] = laneSpot(p, aisles, m.aisle, lane, m.at);
     // How far along the route: the nearest point of the stroke it was picked on.
     let d = 0;
     let off = Infinity;
@@ -199,14 +290,9 @@ export function pathOf(p: Projection, trip: TripDrawing, route: Route) {
       const away = Math.abs(q.x0 + (q.x1 - q.x0) * f - x) + Math.abs(q.y0 + (q.y1 - q.y0) * f - y);
       if (away < off - 0.01) [off, d] = [away, q.d + q.len * f];
     }
-    return { x, y, aisle: m.aisle, label: m.label, d };
+    return { x, y, aisle: m.aisle, nums: m.nums, d };
   });
-  const at = (d: number) => {
-    const s = segs.find((q) => d <= q.d + q.len) ?? segs[segs.length - 1];
-    const f = Math.min(1, Math.max(0, (d - s.d) / s.len));
-    return { x: s.x0 + (s.x1 - s.x0) * f, y: s.y0 + (s.y1 - s.y0) * f };
-  };
-  return { segs, total, stops, at };
+  return { segs, total, stops };
 }
 
 /** Where the picker of this trip is, on the line that is drawn for it. */
@@ -214,14 +300,82 @@ export function onRoute(p: Projection, shift: Shift, trip: TripDrawing, view: "w
   const r = shift[view];
   const route = trip[view];
   const { pos } = shift.lines;
-  const a = pos[r.from[run]];
   const s = route.strokes[route.strokeOf[run - r.tour[trip.trip]]];
-  return lanes(p, trip, route).spot(s, a + (pos[r.to[run]] - a) * part);
+  const a = pos[r.from[run]];
+  const along = a + (pos[r.to[run]] - a) * part;
+  return laneSpot(p, trip.aisles, s.line, pieceAt(s, along).lane, along);
+}
+
+/** 4, 5, 6 and 9 as "4–6, 9". */
+export function numbersText(nums: number[]): string {
+  const groups: string[] = [];
+  for (let i = 0; i < nums.length; ) {
+    let j = i;
+    while (j + 1 < nums.length && nums[j + 1] === nums[j] + 1) j++;
+    groups.push(i === j ? `${nums[i]}` : `${nums[i]}–${nums[j]}`);
+    i = j + 1;
+  }
+  return groups.join(", ");
+}
+
+interface Numbered {
+  nums: number[];
+  dots: { x: number; y: number; d: number }[];
+}
+
+/**
+ * A number for every stop. One that has no room beside its own dot shares a
+ * label with its nearest neighbour in the aisle, "8, 12" between the two dots,
+ * rather than go missing. Returns the labels, and the numbers nothing could be
+ * done for.
+ */
+export function placeNumbers(
+  labels: Labels,
+  stops: { x: number; y: number; d: number; aisle: number; nums: number[] }[],
+  dpr: number,
+  upTo = Infinity,
+): { text: string; nums: number[] }[] {
+  let items: (Numbered & { aisle: number })[] = stops.map((s) => ({ nums: s.nums, aisle: s.aisle, dots: [s] }));
+  // First and last stop matter most, then the rest in visiting order.
+  if (items.length > 2) items.splice(1, 0, items.pop()!);
+  const r = DOT * dpr;
+  const start = labels.keep();
+  for (;;) {
+    const done: { text: string; nums: number[] }[] = [];
+    let stuck = -1;
+    for (let i = 0; i < items.length && stuck < 0; i++) {
+      const { nums, dots } = items[i];
+      const shown = dots.every((q) => q.d <= upTo);
+      const full = numbersText(nums);
+      const short = nums.length > 3 ? `${nums.slice(0, 3).join(", ")} +${nums.length - 3}` : full;
+      // Clear of every line if it can be, else across one: the halo keeps it legible.
+      const text = [full, short].find((s) => [false, true].some((over) => dots.some((q) => labels.beside(s, q.x, q.y, r, { shown, over }))));
+      if (text) done.push({ text, nums });
+      else stuck = i;
+    }
+    if (stuck < 0) return done;
+    const me = items[stuck];
+    const far = (o: Numbered) => Math.min(...o.dots.flatMap((a) => me.dots.map((b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y))));
+    const near = items.filter((o) => o !== me && o.aisle === me.aisle && far(o) < 60 * dpr).sort((a, b) => far(a) - far(b))[0];
+    if (!near) {
+      // Nobody to share with: this one goes in ahead of all others.
+      if (stuck === 0) items = items.slice(1);
+      else items = [me, ...items.filter((o) => o !== me)];
+      if (items.length === 0) return done;
+      labels.back(start);
+      continue;
+    }
+    near.nums = [...near.nums, ...me.nums].sort((a, b) => a - b);
+    near.dots = [...near.dots, ...me.dots];
+    items = items.filter((o) => o !== me);
+    labels.back(start);
+  }
 }
 
 /**
  * One route of one trip. `reveal` 0..1 draws it from the first stop onward.
- * An open ring marks where it leaves the door and a full one where it comes back.
+ * It leaves from the door's square and comes back to it; a tick just outside
+ * the door on each says which is which.
  */
 export function drawTrip(
   ctx: Ctx,
@@ -233,7 +387,8 @@ export function drawTrip(
   reveal: number,
 ) {
   const { dpr } = p;
-  const { segs, total, stops, at } = pathOf(p, trip, trip[view]);
+  const route = trip[view];
+  const { segs, total, stops } = pathOf(p, trip, route);
   if (!segs.length) return;
   const from = stops.length ? stops[0].d : 0;
   const upTo = reveal >= 1 ? total + 1 : from + (total - from) * reveal;
@@ -254,90 +409,121 @@ export function drawTrip(
     ctx.stroke();
   }
 
-  const discs = (list: { x: number; y: number }[], r: number, colour: Rgb) => {
-    ctx.fillStyle = css(colour);
-    ctx.beginPath();
-    for (const { x, y } of list) {
-      ctx.moveTo(x + r * dpr, y);
-      ctx.arc(x, y, r * dpr, 0, 7);
-    }
-    ctx.fill();
-  };
-
-  // Leaving and coming back, just clear of the door's square. The way back sits further out, so the two never touch.
-  const out = at(Math.min(20 * dpr, from * 0.6));
-  const last = stops.reduce((m, s) => Math.max(m, s.d), 0);
-  const back = at(total - Math.min(33 * dpr, (total - last) * 0.6));
-  const done = upTo >= total;
-
-  for (const t of ticks(segs, [...stops, out, back], dpr)) {
-    if (t.d > upTo) continue;
-    const { x, y, dx, dy } = t;
-    const a = 3.25 * dpr;
+  const marks = ticks(segs, stops, dpr);
+  for (const { x, y, dx, dy, d, red } of marks) {
+    if (d > upTo) continue;
+    const a = 3.5 * dpr;
     ctx.beginPath();
     ctx.moveTo(x - dx * a - dy * a, y - dy * a + dx * a);
     ctx.lineTo(x + dx * a * 0.6, y + dy * a * 0.6);
     ctx.lineTo(x - dx * a + dy * a, y - dy * a - dx * a);
-    ctx.lineWidth = 1.5 * dpr;
-    ctx.strokeStyle = css(t.red ? theme.waste : theme.ink);
+    ctx.lineWidth = 1.75 * dpr;
+    ctx.strokeStyle = css(red ? theme.waste : theme.ink);
     ctx.stroke();
   }
 
-  const seen = stops.filter((s) => s.d <= upTo);
-  discs(seen, DOT + 1.25, theme.floor);
-  discs(seen, DOT, theme.ink);
-  discs([out], END + 1.25, theme.floor);
-  discs([out], END, theme.ink);
-  discs([out], END - 1.75, theme.floor);
-  if (done) {
-    discs([back], END + 1.25, theme.floor);
-    discs([back], END, theme.ink);
+  for (const [r, colour] of [[DOT + 1.25, theme.floor], [DOT, theme.ink]] as const) {
+    ctx.fillStyle = css(colour);
+    ctx.beginPath();
+    for (const { x, y, d } of stops) {
+      if (d > upTo) continue;
+      ctx.moveTo(x + r * dpr, y);
+      ctx.arc(x, y, r * dpr, 0, 7);
+    }
+    ctx.fill();
   }
 
-  // Numbers keep off lines, dots and the door. One that has no room beside its own dot is left out.
-  const pad = (LINE / 2 + 0.5) * dpr;
-  for (const s of segs) {
-    labels.block(Math.min(s.x0, s.x1) - pad, Math.min(s.y0, s.y1) - pad, Math.max(s.x0, s.x1) + pad, Math.max(s.y0, s.y1) + pad);
-  }
-  for (const s of stops) labels.reserve(s.x, s.y, DOT * dpr);
-  for (const s of [out, back]) labels.reserve(s.x, s.y, END * dpr);
-  const turn = stops.map((_, i) => i);
-  if (turn.length > 2) turn.splice(1, 0, turn.pop()!);
-  for (const i of turn) {
-    const s = stops[i];
-    labels.beside(s.label, s.x, s.y, DOT * dpr, s.d <= upTo);
+  blockRoute(labels, segs, stops, marks, dpr);
+  placeNumbers(labels, stops, dpr, upTo);
+
+  // From here on nothing may cover a tick.
+  for (const { x, y } of marks) labels.reserve(x, y, 4 * dpr);
+
+  // How often a shared lane was walked, wherever along it there is room, on the
+  // lane's own side of the walkway if possible. Longest first.
+  const spans = route.repeats.map((q) => {
+    const [a, b, mid] = [laneSpot(p, trip.aisles, q.line, q.lane, q.a), laneSpot(p, trip.aisles, q.line, q.lane, q.b), laneSpot(p, trip.aisles, q.line, 0, q.a)];
+    return { q, a, b, len: Math.abs(b[0] - a[0]) + Math.abs(b[1] - a[1]), out: [Math.sign(a[0] - mid[0]), Math.sign(a[1] - mid[1])] as Spot };
+  });
+  for (const { q, a, b, len, out } of spans.sort((x, y) => y.len - x.len)) {
+    if (len < 14 * dpr) continue;
+    const colour = q.red ? theme.waste : theme.ink;
+    const tries = [...(q.lane ? [{ side: out }] : []), {}, { over: true }];
+    tries.some((how) =>
+      [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9].some((f) =>
+        labels.beside(`×${q.times}`, a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, (LINE / 2) * dpr, { shown: reveal >= 1, colour, ...how }),
+      ),
+    );
   }
   labels.draw();
 }
 
-/** Places for direction ticks: along each straight stretch, away from corners, stops and anything a later lane covers. */
-function ticks(segs: Seg[], avoid: { x: number; y: number }[], dpr: number) {
+/** What numbers keep off: lines if they can, dots always. */
+export function blockRoute(
+  labels: Labels,
+  segs: Seg[],
+  stops: { x: number; y: number }[],
+  marks: { x: number; y: number }[],
+  dpr: number,
+) {
+  const pad = (LINE / 2 + 0.5) * dpr;
+  for (const s of segs) {
+    labels.line(Math.min(s.x0, s.x1) - pad, Math.min(s.y0, s.y1) - pad, Math.max(s.x0, s.x1) + pad, Math.max(s.y0, s.y1) + pad);
+  }
+  for (const { x, y } of marks) labels.line(x - 4 * dpr, y - 4 * dpr, x + 4 * dpr, y + 4 * dpr);
+  for (const s of stops) labels.reserve(s.x, s.y, DOT * dpr);
+}
+
+/** Places for direction ticks: on each straight stretch, clear of stops, of each other, and of lanes walked both ways. */
+export function ticks(segs: Seg[], stops: { x: number; y: number }[], dpr: number) {
   const out: { x: number; y: number; dx: number; dy: number; d: number; red: boolean }[] = [];
-  const clear = TICK_CLEAR * dpr;
-  // Pieces that only change colour are one stretch.
+  const room = TICK_ROOM * dpr;
+  const dir = (s: Seg) => [Math.sign(s.x1 - s.x0), Math.sign(s.y1 - s.y0)];
+  const stretches: { from: number; to: number; dx: number; dy: number }[] = [];
   for (let i = 0; i < segs.length; ) {
-    const dir = (s: Seg) => [Math.sign(s.x1 - s.x0), Math.sign(s.y1 - s.y0)];
     const [dx, dy] = dir(segs[i]);
     let j = i;
-    while (j + 1 < segs.length && dir(segs[j + 1])[0] === dx && dir(segs[j + 1])[1] === dy) j++;
-    const start = segs[i];
-    const len = segs[j].d + segs[j].len - start.d;
-    const n = len < 2.4 * clear ? 0 : Math.max(1, Math.round(len / (TICK_EVERY * dpr)));
-    for (let k = 0; k < n; k++) {
-      for (const nudge of [0, 8, -8, 16, -16, 24, -24]) {
-        const f = ((k + 0.5) / n) * len + nudge * dpr;
-        if (f < clear || f > len - clear) continue;
-        const x = start.x0 + dx * f;
-        const y = start.y0 + dy * f;
-        if (avoid.some((a) => Math.abs(a.x - x) + Math.abs(a.y - y) < clear)) continue;
-        if (out.some((a) => Math.abs(a.x - x) < 9 * dpr && Math.abs(a.y - y) < 9 * dpr)) continue;
-        const d = start.d + f;
-        const on = segs.slice(i, j + 1).find((s) => d <= s.d + s.len)!;
-        out.push({ x, y, dx, dy, d, red: on.red });
-        break;
-      }
+    // A hop between lanes, a few pixels long, does not end a stretch.
+    for (let k = i + 1; k < segs.length; k++) {
+      const [ex, ey] = dir(segs[k]);
+      if (ex === dx && ey === dy) j = k;
+      else if (segs[k].len > LANE * dpr + 1 || ex === -dx && ey === -dy) break;
     }
+    if (segs.slice(i, j + 1).some((s) => s.len > LANE * dpr + 1)) stretches.push({ from: i, to: j, dx, dy });
     i = j + 1;
   }
+  const put = (from: number, to: number, dx: number, dy: number, d: number) => {
+    const s = segs.slice(from, to + 1).find((q) => d >= q.d && d <= q.d + q.len);
+    if (!s || !s.oneWay || Math.sign(s.x1 - s.x0) !== dx || Math.sign(s.y1 - s.y0) !== dy) return false;
+    const x = s.x0 + dx * (d - s.d);
+    const y = s.y0 + dy * (d - s.d);
+    if ([...stops, ...out].some((a) => Math.hypot(a.x - x, a.y - y) < room)) return false;
+    if (out.some((a) => a.dx === dx && a.dy === dy && Math.abs((a.x - x) * dy) + Math.abs((a.y - y) * dx) < 1 && Math.hypot(a.x - x, a.y - y) < TICK_SAME * dpr)) return false;
+    out.push({ x, y, dx, dy, d, red: s.red });
+    return true;
+  };
+  const span = (i: number) => [segs[stretches[i].from].d, segs[stretches[i].to].d + segs[stretches[i].to].len];
+  const clear = 10 * dpr;
+  const last = stretches.length - 1;
+  // Out of the door and back to it first: those two have to be there.
+  for (const i of last > 0 ? [0, last] : last === 0 ? [0] : []) {
+    const { from, to, dx, dy } = stretches[i];
+    const [a, b] = span(i);
+    for (let step = TICK_DOOR * dpr; step < b - a - clear; step += 6 * dpr) {
+      if (put(from, to, dx, dy, i === 0 ? a + step : b - step)) break;
+    }
+  }
+  stretches.forEach(({ from, to, dx, dy }, i) => {
+    const [a, b] = span(i);
+    const n = Math.max(1, Math.round((b - a) / (TICK_EVERY * dpr)));
+    if ((i === 0 || i === last) && n === 1) return;
+    for (let k = 0; k < n; k++) {
+      for (const f of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82]) {
+        const d = a + ((k + f) / n) * (b - a);
+        if (d - a < clear || b - d < clear) continue;
+        if (put(from, to, dx, dy, d)) break;
+      }
+    }
+  });
   return out;
 }

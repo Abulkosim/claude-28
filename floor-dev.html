@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Floor drawing, harness</title>
+    <style>
+      :root {
+        --font-sans: "Roboto Flex Variable", system-ui, sans-serif;
+        --font-condensed: "Roboto Flex Variable", system-ui, sans-serif;
+      }
+      :root, [data-theme="day"] {
+        --floor: #e3e4e0; --rack: #c9cbc5; --lift: #f1f2ef; --ink: #14171a; --quiet: #565c61;
+        --rule: rgb(20 23 26 / 0.14); --waste: #c8141e; --tape: #e2b400;
+      }
+      [data-theme="night"] {
+        --floor: #1a1c1e; --rack: #2a2d30; --lift: #232629; --ink: #eceeea; --quiet: #a2a8ac;
+        --rule: rgb(236 238 234 / 0.16); --waste: #ff5347; --tape: #f2c200;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; font: 15px/1.45 var(--font-sans); background: var(--floor); color: var(--ink); }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/floor/dev/main.tsx"></script>
+  </body>
+</html>

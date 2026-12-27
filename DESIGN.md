@@ -4,13 +4,13 @@ The owner's general taste is in `/home/user/a-stack/taste/TASTE.md`. Read it fir
 
 ## The idea
 
-A warehouse floor already keeps a record of its shifts: the walkways wear. Qadam draws that wear. Every metre walked is a faint graphite stroke on a concrete floor, and a shift builds up like a long exposure. The metres that did not need walking are drawn in red, the colour 5S floor marking already uses for scrap and waste.
+A warehouse floor already keeps a record of its shifts: the walkways wear. Qadam draws that wear. Each walkway carries a graphite band as wide as its traffic. The metres that did not need walking are drawn in red, the colour 5S floor marking already uses for scrap and waste.
 
 So the page is the floor. It is not a dashboard with a map widget in it.
 
 ## The one thing you remember
 
-**The exposure.** The floor plan with the shift worn into it, and the red on top. Everything else on the page is quiet type on concrete.
+**The floor.** The plan with the shift worn into it as bands of traffic, and the red inside them. Everything else on the page is quiet type on concrete.
 
 Second, smaller: **the two counters** above the floor, walked and wasted, ticking in fixed-width digits while the shift replays.
 
@@ -85,16 +85,19 @@ Phone: same order, one column. The floor rotates so aisles run across the screen
 
 ## The floor drawing
 
+A flow map on a floor plan. Minard's map is the reference.
+
 - A plan, drawn like a plan. Racks are flat `--rack` slabs between the aisles, with a gap at each cross aisle. No 3D, no isometric, no shadows, no grid.
-- The door is a small `--tape` square on the front cross aisle, with the word "Door".
-- Aisle names along the front in `--quiet`, thinned out when crowded.
-- Trails: 1 px (device pixel aware) strokes in `--ink` at low alpha, so repeated walking darkens. A busy aisle reads as worn.
-- Waste: where the recorded route walks a stretch the best route does not need, the stroke is `--waste`. Same weight, a little more alpha.
-- "Best order" view: the same shift, redrawn with the best routes. No red. Visibly lighter. Switching views crossfades in 200 ms.
-- Replay: the shift plays in about 20 seconds by default. Each picker is a small ink dot. The trail builds behind them. The counters tick. Scrub with the slider, space to play and pause, left and right arrows to step.
-- One trip selected: the rest of the exposure fades back, the trip is drawn firmly, stops are numbered in visiting order, recorded against best.
-- Hover or tap an aisle: how many times it was walked.
-- Reduced motion: no replay autoplay; the finished exposure is shown and the slider still works.
+- Each stretch of walkway carries one solid band, centred in the walkway. **Its width is the traffic there**, on one scale for the whole drawing and both views. The front cross aisle is a trunk that thins away from the door; an aisle tapers where people turn back.
+- **Red is the wasted metres.** Inside a band, the red share of the width is the wasted share of the walking there. Each trip's red is spread over the stretches its best route would skip and adds up to that trip's waste, so the red on the whole map adds up to the headline number. Flat, no blur, no stacking.
+- "Best order" view: the bands slim down to the best-route traffic and the red is gone. The switch animates the widths over 200 ms.
+- Racks are tinted, quietly, by how often the bays beside them were picked. Busy items stored far from the door show up as dark bays deep in the building.
+- The door is a small `--tape` square on the front cross aisle, with the word "Door" where it can't touch anything. Aisle names sit on the far side, in `--quiet`, thinned when crowded.
+- Replay: the shift plays in about 20 seconds by default. Each picker is a small dot with a short tail. The bands grow. The counters tick. Scrub with the slider, space to play and pause.
+- One trip selected: the bands fade back, the trip's recorded route is drawn firmly with stops numbered in the order they were scanned, the best route for the same trip is dashed alongside.
+- Hover or tap a walkway: how far it was walked and how much of that was wasted.
+- Marks: a ring and a short label on a location, used to show the two ends of a proposed swap.
+- Reduced motion: no autoplay; the finished drawing is shown and the slider still works.
 
 ## Motion
 

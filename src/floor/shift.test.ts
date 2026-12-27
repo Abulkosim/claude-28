@@ -1,0 +1,341 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import { depotStop, distance, routeLength, routePath } from "../engine/layout";
+import type { AuditInput, AuditResult } from "../engine/types";
+import { CASES, makeCase, type Case } from "./dev/data";
+import { buildShift, runLength, type Runs, type Shift } from "./shift";
+import { cellTally } from "./tally";
+import { Bands, bandWidth } from "./bands";
+import { bayLength, rackCells } from "./heat";
+import { project } from "./project";
+import { layTrip } from "./trip";
+import { advance } from "./useReplay";
+
+const specs = {
+  "one block": { ...CASES.sample, picks: 1500 },
+  "two blocks, 60 aisles": { ...CASES.sixty, picks: 2500 },
+  "a handful of trips": CASES.small,
+};
+
+const metres = (s: Shift, counts: ArrayLike<number>) => {
+  const { pos } = s.lines;
+  let m = 0;
+  for (let i = 0; i + 1 < pos.length; i++) if (counts[i]) m += counts[i] * (pos[i + 1] - pos[i]);
+  return m;
+};
+const moments = (s: Shift, n: number) => Array.from({ length: n + 1 }, (_, i) => s.span[0] + ((s.span[1] - s.span[0]) * i) / n);
+
+describe.each(Object.entries(specs))("%s", (_name, spec) => {
+  let c: Case;
+  let s: Shift;
+  beforeAll(() => {
+    c = makeCase(spec);
+    s = buildShift(c.input, c.result);
+  });
+
+  it("ends on the audit's own totals", () => {
+    const end = s.metresAt(s.span[1]);
+    expect(end.walked).toBeCloseTo(c.result.metres.walked, 3);
+    expect(end.best).toBeCloseTo(c.result.metres.best, 3);
+    expect(end.wasted).toBeCloseTo(c.result.metres.walked - c.result.metres.best, 3);
+    expect(s.metresAt(Infinity)).toEqual(end);
+    expect(s.metresAt(s.span[0]).walked).toBeCloseTo(0, 6);
+  });
+
+  it("splits the metres into aisles and cross aisles without losing any", () => {
+    for (const view of ["walked", "best"] as const) {
+      const cross = s.crossMetres[view].reduce((a, b) => a + b, 0);
+      const inside = s.aisleMetres[view].reduce((a, b) => a + b, 0);
+      expect(s.aisleMetres[view]).toHaveLength(c.input.layout.aisles);
+      expect(inside).toBeGreaterThan(0);
+      expect(inside + cross).toBeCloseTo(c.result.metres[view], 3);
+    }
+  });
+
+  it("tints both racks beside each picked stop, inside the racks", () => {
+    expect(s.visits.reduce((n, v) => n + v.picks, 0)).toBe(c.input.picks.length);
+    expect(bayLength(s.visits.map((v) => v.y))).toBeCloseTo(1.2, 6);
+    for (const width of [340, 1300]) {
+      const p = project(c.input.layout, width, 2, { nameWidth: 16, doorWidth: 28 });
+      const cells = rackCells(s, p);
+      expect(cells).toHaveLength(2 * s.visits.length);
+      const [vLo, vHi] = [Math.min(p.v0, p.v1), Math.max(p.v0, p.v1)];
+      cells.forEach((q, i) => {
+        const [u, du, v, dv] = p.turned ? [q.y, q.h, q.x, q.w] : [q.x, q.w, q.y, q.h];
+        const { aisle } = s.visits[i >> 1];
+        const edge = p.aisleEdge(aisle);
+        expect(q.heat).toBeGreaterThan(0);
+        expect(q.heat).toBeLessThanOrEqual(1);
+        expect(i % 2 ? u : u + du).toBe(i % 2 ? edge + p.aisle : edge); // touches its own aisle
+        expect(u).toBeGreaterThanOrEqual(p.u0);
+        expect(u + du).toBeLessThanOrEqual(p.u1);
+        expect(v).toBeGreaterThanOrEqual(vLo + p.cross - 1);
+        expect(v + dv).toBeLessThanOrEqual(vHi - p.cross + 1);
+      });
+    }
+  });
+
+  it("only counts up", () => {
+    let last = { walked: -1e-6, best: -1e-6, wasted: -1e-6 };
+    for (const t of moments(s, 3000)) {
+      const now = s.metresAt(t);
+      for (const k of ["walked", "best", "wasted"] as const) expect(now[k]).toBeGreaterThanOrEqual(last[k] - 1e-6);
+      expect(now.walked - now.best).toBeCloseTo(now.wasted, 6);
+      last = now;
+    }
+  });
+
+  it("walks exactly each trip's route lengths, and its red is exactly its own waste", () => {
+    const sum = (r: Runs, k: number, of: (i: number) => number) => {
+      let m = 0;
+      for (let i = r.tour[k]; i < r.tour[k + 1]; i++) m += runLength(s.lines, r, i) * of(i);
+      return m;
+    };
+    let tidy = 0;
+    c.result.tours.forEach((t, k) => {
+      expect(sum(s.walked, k, () => 1)).toBeCloseTo(t.walked, 6);
+      expect(sum(s.best, k, () => 1)).toBeCloseTo(t.best, 6);
+      expect(sum(s.walked, k, (i) => s.walked.waste[i])).toBeCloseTo(t.walked - t.best, 5);
+      if (t.walked - t.best > 1e-9) return;
+      tidy++;
+      for (let i = s.walked.tour[k]; i < s.walked.tour[k + 1]; i++) expect(s.walked.waste[i]).toBe(0);
+    });
+    expect(tidy).toBeGreaterThan(0);
+    for (const w of s.walked.waste) expect(w >= 0 && w <= 1).toBe(true);
+  });
+
+  it("the red on the map adds up to the wasted metres, at the end and on the way", () => {
+    const { walked, best } = c.result.metres;
+    const red = cellTally(s, "walked");
+    expect(Math.abs(metres(s, red(Infinity).waste) - (walked - best))).toBeLessThan(1);
+    expect(metres(s, cellTally(s, "best")(Infinity).waste)).toBe(0);
+    // Between two moments the cells hold only whole stretches, so a little behind the running total.
+    const slack = 6 * new Set(c.input.picks.map((p) => p.picker)).size;
+    for (const t of moments(s, 20)) expect(Math.abs(metres(s, red(t).waste) - s.metresAt(t).wasted)).toBeLessThan(slack);
+  });
+
+  it("aisle and cross-aisle read-outs add up to the wasted metres, and match the red drawn there", () => {
+    const { walked, best } = c.result.metres;
+    const add = (v: number[]) => v.reduce((a, b) => a + b, 0);
+    expect(s.crossMetres.extra).toHaveLength(c.input.layout.crossAisles.length);
+    expect(Math.abs(add(s.aisleMetres.extra) + add(s.crossMetres.extra) - (walked - best))).toBeLessThan(1);
+    const { waste } = cellTally(s, "walked")(Infinity);
+    const { pos, first, aisles, count } = s.lines;
+    for (let l = 0; l < count; l++) {
+      let m = 0;
+      for (let i = first[l]; i + 1 < first[l + 1]; i++) m += waste[i] * (pos[i + 1] - pos[i]);
+      expect(l < aisles ? s.aisleMetres.extra[l] : s.crossMetres.extra[l - aisles]).toBeCloseTo(m, 3);
+    }
+  });
+
+  it("follows the same corners as routePath", () => {
+    const { pos } = s.lines;
+    const { layout } = c.input;
+    const tours = c.input.tours.slice(0, 60);
+    tours.forEach((_, k) => {
+      for (const [r, order] of [[s.walked, undefined], [s.best, s.bestOrder(k)]] as const) {
+        const at = (i: number, cut: number) => {
+          const l = r.line[i];
+          return l < layout.aisles
+            ? [l * layout.aislePitch, pos[cut]]
+            : [pos[cut], layout.crossAisles[l - layout.aisles]];
+        };
+        const mine: number[][] = [];
+        for (let i = r.tour[k]; i < r.tour[k + 1]; i++) {
+          const from = at(i, r.from[i]);
+          if (mine.length) expect(from).toEqual(mine[mine.length - 1]);
+          else mine.push(from);
+          mine.push(at(i, r.to[i]));
+        }
+        const has = new Set(mine.map(String));
+        for (const p of routePath(layout, s.tourStops(k), order).pts) expect(has).toContain(String([p.x, p.y]));
+      }
+    });
+  });
+
+  it("counts of cells add up to the route lengths", () => {
+    const w = cellTally(s, "walked")(Infinity);
+    expect(metres(s, w.needed) + metres(s, w.waste)).toBeCloseTo(c.result.metres.walked, 3);
+    expect(metres(s, cellTally(s, "best")(Infinity).needed)).toBeCloseTo(c.result.metres.best, 3);
+  });
+
+  it("keeps every band inside its walkway and inside the floor, at any moment, size and mix", () => {
+    const bands = new Bands(s);
+    const { layout } = c.input;
+    for (const width of [340, 900, 1300]) {
+      const p = project(layout, width, 2, { nameWidth: 16, doorWidth: 28 });
+      const [vLo, vHi] = [Math.min(p.v0, p.v1), Math.max(p.v0, p.v1)];
+      for (const [t, mix] of [[Infinity, 0], [Infinity, 1], [Infinity, 0.4], [s.span[0] + 0.3 * (s.span[1] - s.span[0]), 0]]) {
+        for (const b of bands.at(t, mix, p)) {
+          const aisle = b.line < layout.aisles;
+          const edge = aisle ? p.aisleEdge(b.line) : p.crossEdge(b.line - layout.aisles);
+          const room = aisle ? p.aisle : p.cross;
+          for (const pts of [b.ink, b.red]) {
+            for (let i = 0; i < pts.length; i += 2) {
+              const [u, v] = p.turned ? [pts[i + 1], pts[i]] : [pts[i], pts[i + 1]];
+              const across = aisle ? u : v;
+              expect(across).toBeGreaterThanOrEqual(edge - 1);
+              expect(across).toBeLessThanOrEqual(edge + room + 1);
+              expect(u).toBeGreaterThanOrEqual(p.u0);
+              expect(u).toBeLessThanOrEqual(p.u1);
+              expect(v).toBeGreaterThanOrEqual(vLo - 1e-6);
+              expect(v).toBeLessThanOrEqual(vHi + 1e-6);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it("has no red in the best order, and slimmer bands", () => {
+    const p = project(c.input.layout, 1200, 2);
+    const bands = new Bands(s);
+    const area = (q: number[]) => {
+      let a = 0;
+      for (let i = 0; i < q.length; i += 2) {
+        const j = (i + 2) % q.length;
+        a += q[i] * q[j + 1] - q[j] * q[i + 1];
+      }
+      return Math.abs(a) / 2;
+    };
+    const total = (mix: number) => bands.at(Infinity, mix, p).reduce((sum, b) => sum + area(b.ink) + area(b.red), 0);
+    const reds = (mix: number) => bands.at(Infinity, mix, p).filter((b) => b.red.length).length;
+    expect(reds(0)).toBeGreaterThan(0);
+    expect(reds(1)).toBe(0);
+    expect(total(1)).toBeLessThan(total(0) * 0.97);
+  });
+
+  it("gives the same counts whichever way the cursor got there", () => {
+    for (const view of ["walked", "best"] as const) {
+      const jumping = cellTally(s, view);
+      for (const share of [0.7, 0.1, 0.95, 0.4, 0, 1, 0.55]) {
+        const t = s.span[0] + share * (s.span[1] - s.span[0]);
+        expect(jumping(t)).toEqual(cellTally(s, view)(t));
+      }
+    }
+  });
+
+  it("is at each stop when it was picked", () => {
+    c.input.tours.slice(0, 40).forEach((tour, k) => {
+      const r = s.walked;
+      tour.picks.forEach((p, leg) => {
+        for (let i = r.tour[k]; i < r.tour[k + 1]; i++) {
+          if (r.leg[i] <= leg) expect(r.t1[i]).toBeLessThanOrEqual(c.input.picks[p].t + 1);
+          else expect(r.t0[i]).toBeGreaterThanOrEqual(c.input.picks[p].t - 1);
+        }
+      });
+      const first = distance(c.input.layout, depotStop(c.input.layout), s.tourStops(k)[0]);
+      expect(c.input.picks[tour.picks[0]].t - s.trips.t0[k]).toBeCloseTo(Math.min(180_000, (first / 1.2) * 1000), 0);
+    });
+  });
+
+  it("is deterministic", () => {
+    const again = buildShift(c.input, c.result);
+    expect(again.walked).toEqual(s.walked);
+    expect(again.best).toEqual(s.best);
+    expect(again.aisleTraffic).toEqual(s.aisleTraffic);
+  });
+
+  it("numbers every pick of a selected trip once", () => {
+    for (let k = 0; k < Math.min(50, c.input.tours.length); k++) {
+      const trip = layTrip(s, k);
+      const n = c.input.tours[k].picks.length;
+      expect(trip.walked.marks.length).toBeLessThanOrEqual(n);
+      expect(trip.walked.marks.length).toBe(new Set(s.tourStops(k).map((q) => `${q.aisle}|${q.y}`)).size);
+      for (const m of trip.walked.marks) expect(trip.walked.strokes[m.stroke].line).toBe(m.aisle);
+    }
+  });
+});
+
+describe("band widths", () => {
+  const scale = { k: 2, power: 0.65, aisle: 40, cross: 60 };
+
+  it("red takes the share of the width that waste has of the traffic", () => {
+    const { width, red } = bandWidth(27, 9, scale, 40);
+    expect(width).toBeCloseTo(2 * 36 ** 0.65, 9);
+    expect(red / width).toBeCloseTo(9 / 36, 9);
+    expect(bandWidth(27, 0, scale, 40).red).toBe(0);
+    const clamped = bandWidth(3000, 1000, scale, 40);
+    expect(clamped).toEqual({ width: 40, red: 10 });
+  });
+
+  it("draws nothing where nobody walked, and at least a pixel where someone did", () => {
+    expect(bandWidth(0, 0, scale, 40)).toEqual({ width: 0, red: 0 });
+    expect(bandWidth(1, 0, { ...scale, k: 0.01 }, 40).width).toBe(1);
+  });
+
+  it("carries that share to the outline of a known floor", () => {
+    const c = makeCase(CASES.small);
+    const s = buildShift(c.input, c.result);
+    const { needed, waste } = cellTally(s, "walked")(Infinity);
+    const p = project(c.input.layout, 1200, 2);
+    const bands = new Bands(s);
+    const { first, aisles } = s.lines;
+    // Cross aisles are not eased, so the first knot of a cross band is its first cell exactly.
+    for (const b of bands.at(Infinity, 0, p).filter((q) => q.line >= aisles && q.red.length)) {
+      let cell = first[b.line];
+      while (!(needed[cell] + waste[cell])) cell++;
+      const across = p.turned ? 0 : 1;
+      const w = Math.abs(b.ink[across] - b.red[b.red.length - 2 + across]);
+      const r = Math.abs(b.red[across] - b.red[b.red.length - 2 + across]);
+      expect(r / w).toBeCloseTo(waste[cell] / (needed[cell] + waste[cell]), 6);
+    }
+  });
+});
+
+it("reads the bay length from the stops, whatever it is", () => {
+  expect(bayLength([1.8, 3, 4.2, 5.4, 9, 10.2, 11.4])).toBeCloseTo(1.2, 6);
+  expect(bayLength([0.4, 1.2, 2, 2.8, 3.6])).toBeCloseTo(0.8, 6);
+  expect(bayLength([...Array.from({ length: 40 }, (_, i) => i * 2.7), 5.5])).toBeCloseTo(2.7, 6); // one odd stop
+  expect(bayLength([3])).toBeGreaterThan(0);
+});
+
+describe("odd shifts", () => {
+  const layout = { aisles: 3, aislePitch: 3, crossAisles: [0, 12], depotAisle: 0, aisleWidth: 1.6, crossAisleWidth: 2.4 };
+  const make = (trips: { t: number[]; at: [number, number][] }[]) => {
+    const input: AuditInput = { layout, stops: {}, picks: [], tours: [], params: { cartOrders: 1, batchWindowMin: 1, maxSwaps: 0 } };
+    const tours: AuditResult["tours"] = [];
+    trips.forEach(({ t, at }, k) => {
+      const picks = at.map(([aisle, y], i) => {
+        const loc = `${aisle}-${y}`;
+        input.stops[loc] = { aisle, y };
+        input.picks.push({ row: 1, t: t[i], picker: "p", order: "", tour: "", loc, sku: "", qty: 1 });
+        return input.picks.length - 1;
+      });
+      input.tours.push({ id: `${k}`, picker: "p", start: t[0], end: t[t.length - 1], picks, orders: [] });
+      const stops = at.map(([aisle, y]) => ({ aisle, y }));
+      const length = routeLength(layout, stops);
+      tours.push({ walked: length, best: length, sShape: length, bestOrder: at.map((_, i) => i), exact: true, method: "recorded" });
+    });
+    const total = tours.reduce((n, r) => n + r.walked, 0);
+    return buildShift(input, { tours, metres: { walked: total, best: total } } as AuditResult);
+  };
+
+  it("takes an empty log", () => {
+    const s = make([]);
+    expect(s.metresAt(5)).toEqual({ walked: 0, best: 0, wasted: 0 });
+  });
+
+  it("takes a pick at the door, and picks that share a timestamp", () => {
+    const s = make([{ t: [1000], at: [[0, 0]] }, { t: [5000, 5000, 5000], at: [[2, 4], [1, 8], [1, 8]] }]);
+    const end = s.metresAt(s.span[1]);
+    expect(end.walked).toBeCloseTo(6 + 4 + 4 + 3 + 8 + 8 + 3, 6);
+    expect(end.wasted).toBeCloseTo(0, 6);
+    expect(s.aisleTraffic.walked).toEqual([0, 1, 1]);
+  });
+
+  it("the replay clock jumps over a night", () => {
+    const day = 86_400_000;
+    const s = make([{ t: [1e6], at: [[1, 5]] }, { t: [1e6 + day], at: [[1, 5]] }]);
+    expect(s.idle).toHaveLength(1);
+    const [from, to] = s.idle[0];
+    expect(advance(s, from - 100, 300)).toBeCloseTo(to + 200, 3);
+    expect(advance(s, s.span[1] - 1, 1e9)).toBe(s.span[1]);
+  });
+});
+
+it("builds a 100,000-pick shift in under 1.5 s", () => {
+  const c = makeCase(CASES.heavy);
+  const t = performance.now();
+  buildShift(c.input, c.result);
+  expect(performance.now() - t).toBeLessThan(1500);
+});

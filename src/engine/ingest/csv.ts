@@ -3,11 +3,29 @@ import { matchedRoles } from "./words";
 const QUOTE = 34;
 const LF = 10;
 const CR = 13;
+const SPACE = 32;
+
+/** True when a quoted value contains three or more lines with as many delimiters as a full row. */
+function swallowsRows(value: string, d: number, width: number): boolean {
+  if (width < 3 || value.length < width * 3) return false;
+  let full = 0;
+  let marks = 0;
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c === d) marks++;
+    else if (c === LF || (c === CR && value.charCodeAt(i + 1) !== LF)) {
+      if (marks >= width - 1 && ++full >= 3) return true;
+      marks = 0;
+    }
+  }
+  return false;
+}
 
 /**
- * Delimited text to records. Quotes follow RFC 4180, with two kindnesses:
- * a quote inside an unquoted field is just a character, and a quote that is
- * never closed is read as a character instead of swallowing the file.
+ * Delimited text to records. Quotes follow RFC 4180. A quote counts only when
+ * it opens a field and its partner ends one (a delimiter, a line end or the
+ * end of the file comes next). Any other quote is a character, as in
+ * `"3/4 valve` and `Pipe 12" long`, so it can't swallow the rows after it.
  */
 export function parseCsv(text: string, delimiter: string): string[][] {
   const d = delimiter.charCodeAt(0);
@@ -17,13 +35,14 @@ export function parseCsv(text: string, delimiter: string): string[][] {
   let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
   let literalAt = -1;
   let retries = 0;
+  let widest = 0;
   if (i >= n) return out;
 
   for (;;) {
     // At the start of a field.
     let value = "";
     let j = i;
-    if (text.charCodeAt(i) === QUOTE && i !== literalAt && retries < 50) {
+    if (text.charCodeAt(i) === QUOTE && i !== literalAt && retries < 2000) {
       let from = i + 1;
       let closed = false;
       for (;;) {
@@ -34,11 +53,17 @@ export function parseCsv(text: string, delimiter: string): string[][] {
           from = q + 2;
           continue;
         }
+        let after = q + 1;
+        while (text.charCodeAt(after) === SPACE) after++;
+        const c = text.charCodeAt(after);
+        if (after < n && c !== d && c !== LF && c !== CR) break;
         value += text.slice(from, q);
-        j = q + 1;
+        j = after;
         closed = true;
         break;
       }
+      // A "field" that holds several whole rows is two stray quotes that found each other.
+      if (closed && swallowsRows(value, d, widest)) closed = false;
       if (!closed) {
         literalAt = i;
         retries++;
@@ -68,6 +93,7 @@ export function parseCsv(text: string, delimiter: string): string[][] {
       continue;
     }
     out.push(row);
+    if (row.length > widest) widest = row.length;
     row = [];
     i = text.charCodeAt(j) === CR && text.charCodeAt(j + 1) === LF ? j + 2 : j + 1;
     if (i >= n) return out;

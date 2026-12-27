@@ -4,12 +4,12 @@ import { guessColumns, guessLocationPattern, locationValues, prepare, readTable 
 import { matchHeader } from "./words";
 
 const NAMES = ["Aziz", "Marco", "Inès"];
-/** Rows that look like a log: each picker works through orders of three lines. */
+/** Rows that look like a log: each picker takes a cart of three orders, three lines each. */
 const VALUE: Record<string, (i: number) => string> = {
   time: (i) => `2026-10-13 06:${String(Math.floor(i / 2) % 60).padStart(2, "0")}:${i % 2 ? "30" : "05"}`,
   date: () => "13.10.2026",
   clock: (i) => `06:${String(i % 60).padStart(2, "0")}:10`,
-  picker: (i) => NAMES[Math.floor(i / 3) % 3],
+  picker: (i) => NAMES[Math.floor(i / 9) % 3],
   order: (i) => `SO-${4100 + Math.floor(i / 3)}`,
   tour: (i) => `W${Math.floor(i / 9)}`,
   loc: (i) => `${"ABCDEF"[(i * 5) % 6]}-${((i * 7) % 24) + 1}-${(i % 3) + 1}`,

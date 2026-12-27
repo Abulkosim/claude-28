@@ -93,6 +93,6 @@ describe("guessLocationPattern", () => {
       expect(p.fit).toBeGreaterThanOrEqual(0);
       expect(p.fit).toBeLessThanOrEqual(1);
     }
-    expect(guessLocationPattern(["A-1-1"]).roles).toEqual(["ignore", "aisle", "bay"]);
+    expect(guessLocationPattern(["A-1-1"]).roles).toEqual(["aisle", "bay", "level"]);
   });
 });

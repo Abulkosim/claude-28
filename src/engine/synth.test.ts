@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { guessColumns, guessLocationPattern, prepare, readTable } from "./ingest/index";
+import { audit } from "./audit";
 import { distance } from "./layout";
 import { SAMPLE, synthCsv, synthFloor, type SynthOptions } from "./synth";
-import type { FloorParams } from "./types";
+import { DEFAULT_PARAMS, type FloorParams } from "./types";
 
 const run = (csv: string, floor: FloorParams) => {
   const table = readTable(new TextEncoder().encode(csv), "log.csv");
@@ -15,18 +16,19 @@ describe("the sample", () => {
   const s = run(SAMPLE.csv(), SAMPLE.floor);
 
   it("round trips through the reader with nothing lost", () => {
-    expect(s.table.headers).toEqual(["picked_at", "picker", "order_no", "location", "sku", "qty"]);
+    expect(s.table.headers).toEqual(["picked_at", "picker", "tour_id", "order_no", "location", "sku", "qty"]);
     expect(s.issues).toEqual([]);
+    expect(s.doubts).toEqual([]);
     expect(s.floor.unknown).toEqual([]);
     expect(s.pattern).toMatchObject({ roles: ["aisle", "bay", "level"], fit: 1 });
-    expect(Object.keys(s.guess.confidence).sort()).toEqual(["loc", "order", "picker", "qty", "sku", "time"]);
+    expect(Object.keys(s.guess.confidence).sort()).toEqual(["loc", "order", "picker", "qty", "sku", "time", "tour"]);
     for (const c of Object.values(s.guess.confidence)) expect(c).toBeGreaterThan(0.8);
-    expect([s.picks.length, s.tours.length]).toEqual([4168, 820]);
-    expect(s.table.meta.totalRows).toBe(4168);
+    expect([s.picks.length, s.tours.length]).toEqual([4006, 501]);
+    expect(s.table.meta.totalRows).toBe(4006);
     expect(s.floor.aisleNames.join("")).toBe("ABCDEFGHIJKLMNOPQRST");
     expect(s.floor.bays).toBe(30);
     expect(s.timeFormat).toBe("year-month-day");
-    expect(s.tours.every((t) => t.orders.length === 1 && t.picks.length <= 14)).toBe(true);
+    expect(s.tours.every((t) => t.orders.length <= 3 && t.picks.length <= 42)).toBe(true);
   });
 
   it("is one day shift with ten people", () => {
@@ -41,14 +43,42 @@ describe("the sample", () => {
     }
   });
 
-  it("has a skewed demand and about one trip in five out of order", () => {
+  it("wastes about a third of the walk, and carts and slots still add to the better order", () => {
+    const { metres } = audit({ layout: s.floor.layout, stops: s.floor.stops, picks: s.picks, tours: s.tours, params: DEFAULT_PARAMS });
+    const waste = 1 - metres.best / metres.walked;
+    expect(waste).toBeGreaterThan(0.3);
+    expect(waste).toBeLessThan(0.35);
+    expect(metres.batched).toBeLessThan(metres.best * 0.8);
+    expect(metres.slotted).toBeLessThan(metres.best * 0.95);
+    expect(metres.combined).toBeLessThan(metres.batched);
+  });
+
+  it("people don't all stop at the same minute, and pick 45 to 70 lines an hour", () => {
+    const people = [...new Set(s.picks.map((p) => p.picker))].map((who) => s.picks.filter((p) => p.picker === who));
+    const ends = people.map((mine) => mine[mine.length - 1].t).sort((a, b) => a - b);
+    expect(ends[ends.length - 1] - ends[0]).toBeGreaterThan(45 * 60_000);
+    for (const mine of people) {
+      const pace = mine.length / ((mine[mine.length - 1].t - mine[0].t) / 3_600_000);
+      expect(pace).toBeGreaterThan(45);
+      expect(pace).toBeLessThan(70);
+    }
+  });
+
+  it("quantities get rarer as they grow", () => {
+    const n = (q: number) => s.picks.filter((p) => p.qty === q).length;
+    expect(n(6)).toBeGreaterThan(50);
+    expect(n(1)).toBeGreaterThan(n(2));
+    expect(n(6)).toBeGreaterThan(n(7));
+  });
+
+  it("has a skewed demand and most trips out of order", () => {
     const n = new Map<string, number>();
     for (const p of s.picks) n.set(p.sku, (n.get(p.sku) ?? 0) + 1);
     const top = [...n.values()].sort((a, b) => b - a).slice(0, Math.floor(n.size / 5));
     expect(top.reduce((a, b) => a + b, 0) / s.picks.length).toBeGreaterThan(0.6);
     const messy = s.tours.filter((t) => t.picks.some((p, i) => i > 0 && s.picks[p].loc < s.picks[t.picks[i - 1]].loc)).length / s.tours.length;
-    expect(messy).toBeGreaterThan(0.13);
-    expect(messy).toBeLessThan(0.27);
+    expect(messy).toBeGreaterThan(0.6);
+    expect(messy).toBeLessThan(0.8);
   });
 
   it("no one moves faster than a person walks", () => {

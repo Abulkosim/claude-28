@@ -2,7 +2,7 @@ import { buildFloor, guessLocationPattern } from "./ingest/index";
 import { distance, depotStop } from "./layout";
 import { DEFAULT_FLOOR, type FloorParams, type Pick } from "./types";
 
-/** Every option has a default. The defaults are the sample the app opens on. */
+/** Every option has a default. SAMPLE below sets a few of its own. */
 export interface SynthOptions {
   seed?: number;
   /** Day the shift starts, YYYY-MM-DD. */
@@ -27,6 +27,8 @@ export interface SynthOptions {
   /** Orders carried on one trip. More than 1 implies a tour column. */
   ordersPerTour?: number;
   tourColumn?: boolean;
+  /** Share of trips that carry two or three orders at once, 0..1. More than 0 implies a tour column. */
+  carts?: number;
   /** Share of trips picked in the order the lines were typed in. */
   unsorted?: number;
 }
@@ -73,14 +75,17 @@ export function synthCsv(opts: SynthOptions = {}): string {
     meanLines = 5,
     ordersPerTour = 1,
     unsorted = 0.17,
+    carts = 0,
   } = opts;
-  const tourColumn = opts.tourColumn ?? ordersPerTour > 1;
+  const tourColumn = opts.tourColumn ?? (ordersPerTour > 1 || carts > 0);
   const names =
     typeof opts.pickers === "number"
       ? Array.from({ length: opts.pickers }, (_, i) => NAMES[i % NAMES.length] + (i < NAMES.length ? "" : ` ${Math.floor(i / NAMES.length) + 1}`))
       : (opts.pickers ?? NAMES);
   const rand = mulberry32(seed);
   const int = (n: number) => Math.floor(rand() * n);
+  // Hours and carts draw from their own numbers, so they don't change what gets ordered.
+  const other = mulberry32(seed ^ 0x5bd1e995);
 
   // Every place on the floor, then items put down with no thought for how often they sell.
   const racks = pairedRacks ? aisles * 2 : aisles;
@@ -132,6 +137,8 @@ export function synthCsv(opts: SynthOptions = {}): string {
     unsorted: i % 10 === 2 || i % 10 === 7 ? Math.min(1, unsorted * 3.2) : unsorted,
     breakAt: start + (3.5 + rand()) * 3_600_000,
     rested: false,
+    // Most stay to the end. Some have a shorter day.
+    until: start + (i % 3 === 1 ? 6.2 + other() * 1.2 : 7.4 + other() * 0.4) * 3_600_000,
     pace: 0.94 + rand() * 0.14,
   }));
 
@@ -144,8 +151,8 @@ export function synthCsv(opts: SynthOptions = {}): string {
   const firstOrder = 48210;
   let trip = 0;
   for (let o = 0; o < orders; ) {
-    let who = people[0];
-    for (const p of people) if (p.at < who.at) who = p;
+    const staying = people.filter((p) => p.at < p.until);
+    const who = (staying.length ? staying : people).reduce((a, b) => (b.at < a.at ? b : a));
     if (!who.rested && who.at >= who.breakAt) {
       who.at += (28 + int(7)) * 60_000;
       who.rested = true;
@@ -153,12 +160,13 @@ export function synthCsv(opts: SynthOptions = {}): string {
     }
     trip++;
     const load: { order: string; place: string; sku: string; qty: number }[] = [];
-    for (let k = 0; k < ordersPerTour && o < orders; k++, o++) {
+    const several = carts > 0 && other() < carts ? 2 + Math.floor(other() * 2) : ordersPerTour;
+    for (let k = 0; k < several && o < orders; k++, o++) {
       const chosen = new Set<number>();
       const want = Math.min(items, lines());
       while (chosen.size < want) chosen.add(item());
       for (const i of chosen) {
-        load.push({ order: `SO-${firstOrder + o}`, place: places[i], sku: codes[i], qty: 1 + (rand() < 0.35 ? int(4) + 1 : 0) + (rand() < 0.05 ? 6 : 0) });
+        load.push({ order: `SO-${firstOrder + o}`, place: places[i], sku: codes[i], qty: 1 + (rand() < 0.35 ? int(4) + 1 : 0) + (rand() < 0.05 ? 5 : 0) });
       }
     }
     // A basic system sorts the list by location code, as text: C-17 comes before C-3.
@@ -184,10 +192,15 @@ export function synthCsv(opts: SynthOptions = {}): string {
   return `${header}\n${out.map((l) => l.text).join("\n")}\n`;
 }
 
-/** The made-up shift the app opens on. */
-export const SAMPLE: { name: string; fileName: string; csv: () => string; floor: FloorParams } = {
+/**
+ * The made-up shift the app opens on. Two lists in three come out in the
+ * order the lines were typed in, which is what many systems do until someone
+ * asks. Some trips take a cart with two or three orders.
+ */
+const SHIFT: SynthOptions = { orders: 820, unsorted: 0.65, carts: 0.4 };
+export const SAMPLE: { name: string; fileName: string; csv: (seed?: number) => string; floor: FloorParams } = {
   name: "Sample warehouse",
   fileName: "sample-pick-log.csv",
-  csv: () => synthCsv(),
-  floor: synthFloor(),
+  csv: (seed) => synthCsv({ ...SHIFT, seed }),
+  floor: synthFloor(SHIFT),
 };

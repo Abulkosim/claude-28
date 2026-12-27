@@ -1,5 +1,5 @@
 import { DEFAULT_FLOOR, type FloorBuild, type FloorParams, type LocationPattern, type Pick, type Stop } from "../types";
-import { ordinal, splitLocation } from "./location";
+import { ordinal, splitLocation, stepOf } from "./location";
 
 const RUNS = /\d+|\D+/g;
 
@@ -28,25 +28,45 @@ export function naturalCompare(a: string, b: string): number {
 const CYRILLIC = "АВЕКМНОРСТУХ";
 const LATIN = "ABEKMHOPCTYX";
 const toLatin = (s: string) => s.replace(/[АВЕКМНОРСТУХ]/g, (c) => LATIN[CYRILLIC.indexOf(c)]);
+const FOREIGN = /[\u0400-\u04ff]/;
 
 interface Place {
   code: string;
   count: number;
+  /** The aisle, in one spelling. */
   key: string;
   bay: number;
+  /** The rest of the code, in one spelling. With `key` it names one shelf. */
+  rest: string;
+  /** Where the bay is along its aisle, from 0. Set by `number`. */
+  pos: number;
 }
 
 const positive = (x: number, fallback: number) => (Number.isFinite(x) && x > 0 ? x : fallback);
 
 /** Location codes to a floor plan. */
 export function buildFloor(picks: Pick[], pattern: LocationPattern, params: FloorParams): FloorBuild {
+  return planFloor(picks, pattern, params).floor;
+}
+
+/**
+ * The floor, and one spelling for each shelf: "a-7-3" and "A-07-3" are the
+ * same place, so `spelling` gives both the one that is used most.
+ */
+export function planFloor(picks: Pick[], pattern: LocationPattern, params: FloorParams): { floor: FloorBuild; spelling: Map<string, string> } {
   const counts = new Map<string, number>();
   for (const p of picks) counts.set(p.loc, (counts.get(p.loc) ?? 0) + 1);
 
   const unknown: { code: string; count: number }[] = [];
   let places: Place[] = [];
+  const leaveOut = (out: (p: Place) => boolean) => {
+    for (const p of places) if (out(p)) unknown.push({ code: p.code, count: p.count });
+    places = places.filter((p) => !out(p));
+  };
   const bayAt = pattern.roles.indexOf("bay");
   const labels = new Map<string, string>();
+  // Excel drops leading zeros, so "03" and "3" are the same.
+  const plain = (t: string) => t.toUpperCase().replace(/^0+(?=\d)/, "");
   for (const [code, count] of counts) {
     const tokens = bayAt < 0 ? null : splitLocation(code, pattern);
     const bay = tokens ? ordinal(tokens[bayAt]) : NaN;
@@ -54,19 +74,19 @@ export function buildFloor(picks: Pick[], pattern: LocationPattern, params: Floo
       unknown.push({ code, count });
       continue;
     }
-    const parts = tokens.filter((_, i) => pattern.roles[i] === "aisle" || pattern.roles[i] === "zone").map((t) => t.toUpperCase());
-    // Excel drops leading zeros, so "03" and "3" are the same aisle.
-    const key = parts.map((t) => t.replace(/^0+(?=\d)/, "")).join("-");
-    const label = parts.join("-");
+    const parts = tokens.filter((_, i) => pattern.roles[i] === "aisle" || pattern.roles[i] === "zone");
+    const rest = tokens.filter((_, i) => pattern.roles[i] !== "aisle" && pattern.roles[i] !== "zone");
+    const key = parts.map(plain).join("-");
+    const label = parts.map((t) => t.toUpperCase()).join("-");
     if (label.length > (labels.get(key)?.length ?? -1)) labels.set(key, label);
-    places.push({ code, count, key, bay });
+    places.push({ code, count, key, bay, rest: rest.map(plain).join("-"), pos: 0 });
   }
 
   // А-12 typed on a Russian keyboard and A-12 on an English one are one aisle,
   // but only when the file mixes both. A fully Cyrillic floor keeps its own order.
   const keys = [...labels.keys()];
-  const cyrillic = keys.filter((k) => /[\u0400-\u04ff]/.test(k));
-  if (cyrillic.length && keys.some((k) => /[A-Z]/.test(k)) && cyrillic.every((k) => !/[\u0400-\u04ff]/.test(toLatin(k)))) {
+  const cyrillic = keys.filter((k) => FOREIGN.test(k));
+  if (cyrillic.length && keys.some((k) => /[A-Z]/.test(k)) && cyrillic.every((k) => !FOREIGN.test(toLatin(k)))) {
     for (const p of places) p.key = toLatin(p.key);
     for (const k of cyrillic) {
       if (!labels.has(toLatin(k))) labels.set(toLatin(k), toLatin(labels.get(k)!));
@@ -74,31 +94,19 @@ export function buildFloor(picks: Pick[], pattern: LocationPattern, params: Floo
     }
   }
 
-  const limit = strayBayLimit(places);
-  if (limit < Infinity) {
-    for (const p of places) if (p.bay > limit) unknown.push({ code: p.code, count: p.count });
-    places = places.filter((p) => p.bay <= limit);
-  }
+  // BULK-07-1 and STAGE-01-1 have the shape of a rack code, but no rack stands there.
+  const word = (key: string) => /\p{L}{3,}$/u.test(key);
+  const words = [...labels.keys()].filter(word);
+  if (words.length && words.length <= labels.size * 0.34 && labels.size - words.length >= 3) leaveOut((p) => word(p.key));
+
+  const spot = aisleSpots(new Set(places.map((p) => p.key)), params.pairedRacks, labels);
+  numberBays(places, spot.order, params.oddEvenFacing);
+  const limit = strayLimit(places);
+  if (limit < Infinity) leaveOut((p) => p.pos > limit);
   unknown.sort((a, b) => b.count - a.count || (a.code < b.code ? -1 : 1));
 
-  const present = new Set(places.map((p) => p.key));
-  const sorted = [...present].sort(naturalCompare);
-  const aisleNames: string[] = [];
-  const aisleOf = new Map<string, number>();
-  sorted.forEach((k, i) => {
-    const a = params.pairedRacks ? i >> 1 : i;
-    aisleOf.set(k, a);
-    aisleNames[a] = aisleNames[a] === undefined ? labels.get(k)! : `${aisleNames[a]}/${labels.get(k)}`;
-  });
-
-  let minBay = Infinity;
-  for (const p of places) minBay = Math.min(minBay, p.bay);
-  // 1 faces 2 and 3 faces 4, also when bay 1 never shows up in the log.
-  if (params.oddEvenFacing && minBay > 0 && minBay % 2 === 0) minBay--;
-  const position = (bay: number) => (params.oddEvenFacing ? Math.floor((bay - minBay) / 2) : bay - minBay);
-
   let bays = 1;
-  for (const p of places) bays = Math.max(bays, position(p.bay) + 1);
+  for (const p of places) bays = Math.max(bays, p.pos + 1);
 
   const bayLength = positive(params.bayLength, DEFAULT_FLOOR.bayLength);
   const cross = Number.isFinite(params.crossAisleWidth) && params.crossAisleWidth >= 0 ? params.crossAisleWidth : DEFAULT_FLOOR.crossAisleWidth;
@@ -109,18 +117,24 @@ export function buildFloor(picks: Pick[], pattern: LocationPattern, params: Floo
   crossAisles.push(bays * bayLength + (middles + 1) * cross);
 
   const stops: Record<string, Stop> = {};
+  const used = new Map<string, Place>();
   for (const p of places) {
-    const pos = position(p.bay);
     stops[p.code] = {
-      aisle: aisleOf.get(p.key)!,
-      y: cross / 2 + (pos + 0.5) * bayLength + (every === Infinity ? 0 : Math.floor(pos / every)) * cross,
+      aisle: spot.at.get(p.key)!,
+      y: cross / 2 + (p.pos + 0.5) * bayLength + (every === Infinity ? 0 : Math.floor(p.pos / every)) * cross,
     };
+    const shelf = `${p.key}|${p.rest}`;
+    const seen = used.get(shelf);
+    if (!seen || p.count > seen.count) used.set(shelf, p);
   }
+  const spelling = new Map<string, string>();
+  for (const p of places) spelling.set(p.code, used.get(`${p.key}|${p.rest}`)!.code);
 
-  const aisles = Math.max(1, aisleNames.length);
+  const aisleNames = spot.names.length ? spot.names : [""];
+  const aisles = aisleNames.length;
   const { depot } = params;
   const named = depot === "left" ? 0 : depot === "right" ? aisles - 1 : depot === "middle" ? Math.floor((aisles - 1) / 2) : Math.round(depot);
-  return {
+  const floor: FloorBuild = {
     layout: {
       aisles,
       aislePitch: positive(params.aislePitch, DEFAULT_FLOOR.aislePitch),
@@ -130,22 +144,164 @@ export function buildFloor(picks: Pick[], pattern: LocationPattern, params: Floo
       crossAisleWidth: cross,
     },
     stops,
-    aisleNames: aisleNames.length ? aisleNames : [""],
+    aisleNames,
     bays,
     unknown,
   };
+  return { floor, spelling };
+}
+
+interface Name {
+  key: string;
+  /** What comes before the counting part: a zone, a building, or the letter in "B07". */
+  group: string;
+  /** The counting part as a number: 7 for "07", 3 for "C". NaN when it doesn't count. */
+  n: number;
+  letter: boolean;
+}
+
+function nameOf(key: string): Name {
+  const m = /^(.*?)(\d+)$/.exec(key);
+  if (m) return { key, group: m[1], n: Number(m[2]), letter: false };
+  const at = key.lastIndexOf("-") + 1;
+  return { key, group: key.slice(0, at), n: ordinal(key.slice(at)), letter: true };
+}
+
+/** I, O and Q look like 1 and 0. In Russian: Й, О, Щ and the letters that have no sound. */
+const NOT_USED = [9, 15, 17];
+const NOT_USED_RU = [10, 15, 26, 27, 28, 29];
+
+/** More missing aisles in a row than this is a jump in the numbering and not a gap on the floor. */
+const MOST_MISSING = 5;
+
+/**
+ * Which walking aisle each aisle name belongs to. An aisle that nobody picked
+ * from still stands there, so 01, 02, 05 leaves room for 03 and 04. With
+ * paired racks, 1 faces 2 and 3 faces 4 by name.
+ */
+function aisleSpots(present: Set<string>, paired: boolean, labels: Map<string, string>) {
+  const order = [...present].sort(naturalCompare);
+  const at = new Map<string, number>();
+  const names: string[] = [];
+  const groups = new Map<string, Name[]>();
+  for (const key of order) {
+    const name = nameOf(key);
+    const id = `${name.group}|${Number.isNaN(name.n) ? "?" : name.letter ? "a" : "1"}`;
+    groups.set(id, [...(groups.get(id) ?? []), name]);
+  }
+  for (const list of groups.values()) {
+    const counted = !Number.isNaN(list[0].n);
+    const has = new Set(list.map((x) => x.n));
+    // Only call it a skip when nothing else is missing.
+    let skipped: number[] = [];
+    if (counted && list[0].letter) {
+      const missing: number[] = [];
+      for (let n = list[0].n; n <= list[list.length - 1].n; n++) if (!has.has(n)) missing.push(n);
+      const usual = FOREIGN.test(list[0].key) ? NOT_USED_RU : NOT_USED;
+      if (missing.every((n) => usual.includes(n))) skipped = missing;
+    }
+    // Slots along the numbering, with long jumps closed up. The first slot keeps its side of the pair.
+    const slots: { slot: number; n: number; key: string | null }[] = [];
+    let slot = counted && paired ? (list[0].n + (list[0].n > 0 ? 1 : 0)) % 2 : 0;
+    let before: number | null = null;
+    for (const x of list) {
+      if (counted && before !== null) {
+        const gap: number[] = [];
+        for (let n = before + 1; n < x.n && gap.length <= MOST_MISSING; n++) if (!skipped.includes(n)) gap.push(n);
+        if (gap.length <= MOST_MISSING) for (const n of gap) slots.push({ slot: slot++, n, key: null });
+        else if (paired && (slot + x.n + (skipped.length ? 0 : 1)) % 2 !== 0) slot++;
+      }
+      slots.push({ slot: slot++, n: x.n, key: x.key });
+      before = x.n;
+    }
+    const base = names.length;
+    const missingName = (n: number) => {
+      const near = labels.get(list[0].key)!;
+      if (list[0].letter) return near.slice(0, near.lastIndexOf("-") + 1) + (n <= 26 ? String.fromCharCode((FOREIGN.test(near) ? 0x410 : 65) + n - 1) : `A${String.fromCharCode(65 + n - 27)}`);
+      return near.replace(/\d+$/, (d) => String(n).padStart(d.length, "0"));
+    };
+    for (const s of slots) {
+      const a = base + (paired ? s.slot >> 1 : s.slot);
+      if (s.key !== null) at.set(s.key, a);
+      const label = s.key !== null ? labels.get(s.key)! : missingName(s.n);
+      names[a] = names[a] === undefined ? label : `${names[a]}/${label}`;
+    }
+  }
+  // An aisle where the log has neither rack still needs a name on the drawing.
+  for (let a = 0; a < names.length; a++) names[a] ??= "";
+  return { at, names, order };
+}
+
+/** Sets `pos` on every place: where its bay stands along the aisle, from 0. */
+function numberBays(places: Place[], order: string[], oddEven: boolean): void {
+  if (!places.length) return;
+  const numbers = new Set(places.map((p) => p.bay));
+  // 010, 020, 030 are neighbours. Odd numbers alone are one side of an aisle, which oddEven already halves.
+  let step = stepOf(numbers);
+  if (step === 2 && oddEven) step = 1;
+  let min = Infinity;
+  for (const n of numbers) min = Math.min(min, n);
+  // 1 faces 2 and 3 faces 4, also when bay 1 never shows up in the log.
+  if (oddEven && step === 1 && min > 0 && min % 2 === 0) min--;
+
+  const start = runOnStarts(places, order, step);
+  for (const p of places) {
+    const from = start?.get(p.key) ?? min;
+    p.pos = Math.max(0, Math.round((p.bay - from) / step));
+    if (oddEven) p.pos >>= 1;
+  }
+}
+
+/**
+ * Some buildings number their bays on through the aisles: A 1..30, B 31..60,
+ * or 101.. in aisle 1 and 201.. in aisle 2. Returns the first bay of each
+ * aisle then, or null when aisles share their numbers as usual.
+ */
+function runOnStarts(places: Place[], order: string[], step: number): Map<string, number> | null {
+  if (order.length < 3) return null;
+  const range = new Map<string, { min: number; max: number; bays: Set<number> }>();
+  for (const p of places) {
+    const r = range.get(p.key) ?? { min: Infinity, max: -Infinity, bays: new Set<number>() };
+    r.min = Math.min(r.min, p.bay);
+    r.max = Math.max(r.max, p.bay);
+    r.bays.add(p.bay);
+    range.set(p.key, r);
+  }
+  const list = order.map((key) => ({ key, ...range.get(key)! }));
+  if (list.reduce((n, r) => n + r.bays.size, 0) < list.length * 3) return null;
+  for (let i = 1; i < list.length; i++) if (list[i].min <= list[i - 1].max) return null;
+
+  // Look for the regular count per aisle: the one that leaves the shortest aisles.
+  const names = list.map((r) => nameOf(r.key));
+  const counted = names.every((x) => !Number.isNaN(x.n) && x.group === names[0].group);
+  let best: { depth: number; start: number[] } | null = null;
+  const span = list[list.length - 1].max - list[0].min;
+  for (const at of counted ? [list.map((_, i) => i), names.map((x) => x.n - names[0].n)] : [list.map((_, i) => i)]) {
+    for (let w = step; w <= Math.min(span, 5000); w += step) {
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (let i = 0; i < list.length; i++) {
+        lo = Math.min(lo, list[i].min - at[i] * w);
+        hi = Math.max(hi, list[i].max - at[i] * w);
+      }
+      const depth = hi - lo + 1;
+      // Round numbers win a tie: aisle 3 starts at 301, not at 298.
+      if (depth <= w + step && (!best || depth < best.depth || (depth === best.depth && w % 10 === 0))) best = { depth, start: at.map((k) => lo + k * w) };
+    }
+  }
+  return new Map(list.map((r, i) => [r.key, best ? best.start[i] : r.min]));
 }
 
 /**
  * Systems park goods in made-up places such as A-999-1. One of those would
  * stretch the floor to a kilometre. Bays far beyond a wide gap, holding
- * almost none of the picks, are not real bays. Returns the last real bay.
+ * almost none of the picks, are not real bays. Returns the last real position.
  */
-function strayBayLimit(places: Place[]): number {
+function strayLimit(places: Place[]): number {
   const byBay = new Map<number, number>();
   let total = 0;
   for (const p of places) {
-    byBay.set(p.bay, (byBay.get(p.bay) ?? 0) + p.count);
+    byBay.set(p.pos, (byBay.get(p.pos) ?? 0) + p.count);
     total += p.count;
   }
   const bays = [...byBay.keys()].sort((a, b) => a - b);

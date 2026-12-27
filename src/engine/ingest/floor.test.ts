@@ -167,7 +167,7 @@ describe("buildTours", () => {
   });
 
   it("by order id, and again after a long gap", () => {
-    const ps = [pick(0, "a", "o1"), pick(1, "a", "o1"), pick(2, "a", "o2"), pick(20, "a", "o1"), pick(1, "b", "o1")];
+    const ps = [pick(0, "a", "o1"), pick(1, "a", "o1"), pick(2, "a", "o2"), pick(40, "a", "o1"), pick(1, "b", "o1")];
     expect(view(ps)).toEqual([["a", [0, 1], ["o1"]], ["b", [4], ["o1"]], ["a", [2], ["o2"]], ["a", [3], ["o1"]]]);
   });
 
@@ -182,7 +182,7 @@ describe("buildTours", () => {
   });
 
   it("breaks ties by file row and gives every trip its own id", () => {
-    const ps = [pick(0, "a", "o", "", 9), pick(0, "a", "o", "", 3), pick(30, "a", "o"), pick(60, "a", "o"), pick(90, "a", "o #2")];
+    const ps = [pick(0, "a", "o", "", 9), pick(0, "a", "o", "", 3), pick(600, "a", "o", "", 10), pick(1200, "a", "o", "", 11), pick(1300, "a", "o #2", "", 12)];
     const tours = buildTours(ps);
     expect(tours[0].picks).toEqual([1, 0]);
     expect(new Set(tours.map((t) => t.id)).size).toBe(tours.length);

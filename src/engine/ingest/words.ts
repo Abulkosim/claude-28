@@ -2,7 +2,8 @@ import type { Role } from "../types";
 
 /**
  * Column names people use, by role. English, Russian, Uzbek (both scripts),
- * Chinese, French, Spanish, German, Turkish. "|" separates names. The number
+ * Chinese, French, Spanish, German, Turkish, then Polish, Italian, Portuguese,
+ * Dutch, Ukrainian, Kazakh and Japanese. "|" separates names. The number
  * is how sure we are when a header is exactly that name.
  */
 const NAMES: [Role, number, string][] = [
@@ -12,7 +13,7 @@ const NAMES: [Role, number, string][] = [
   ["time", 0.7, "started at|start time|время начала|开始时间|date debut|heure debut|startzeit|baslangic zamani"],
   ["time", 0.45, "created at|created|updated at|creation time|создан|дата создания|创建时间|下单时间"],
   ["date", 1, "date|pick date|picking date|дата|дата отбора|дата сборки|sana|sanasi|сана|санаси|日期|拣货日期|fecha|datum|tarih|jour|day"],
-  ["picker", 1, "picker|picker name|picker id|picked by|user|user name|username|user id|operator|operator name|operator id|employee|employee name|employee id|worker|associate|staff|login|сотрудник|фио|фио сотрудника|пользователь|комплектовщик|сборщик|оператор|кладовщик|исполнитель|отборщик|работник|подборщик|xodim|ishchi|teruvchi|yiguvchi|terimchi|foydalanuvchi|omborchi|ходим|терувчи|йиғувчи|фойдаланувчи|омборчи|拣货员|拣货人|拣选员|操作员|操作人|员工|用户|作业员|作业人员|preparateur|preparatrice|operateur|utilisateur|employe|operario|preparador|usuario|empleado|operador|kommissionierer|mitarbeiter|benutzer|bediener|toplayici|personel|kullanici|calisan"],
+  ["picker", 1, "picker|picker name|picker id|picked by|operator|operator name|operator id|employee name|employee id|worker|associate|сотрудник|фио|фио сотрудника|комплектовщик|сборщик|оператор|кладовщик|исполнитель|отборщик|работник|подборщик|xodim|ishchi|teruvchi|yiguvchi|terimchi|omborchi|ходим|терувчи|йиғувчи|омборчи|拣货员|拣货人|拣选员|操作员|操作人|员工|作业员|作业人员|preparateur|preparatrice|operateur|employe|operario|preparador|empleado|operador|kommissionierer|mitarbeiter|bediener|toplayici|personel|calisan"],
   ["order", 1, "order|order no|order id|order number|order nr|order num|order code|sales order|so number|order ref|customer order|delivery|delivery no|заказ|заказа|номер заказа|заказ номер|заказ клиента|накладная|номер накладной|buyurtma|buyurtma raqami|buyurtma nomeri|буюртма|буюртма рақами|订单|订单号|订单编号|出库单|出库单号|单号|commande|n commande|no commande|numero commande|numero de commande|pedido|numero de pedido|n pedido|no pedido|num pedido|orden|auftrag|auftragsnummer|auftrag nr|auftrags nr|bestellung|bestellnummer|siparis|siparis no|siparis numarasi|invoice|invoice no"],
   ["tour", 1, "tour|tour id|tour no|batch|batch id|batch no|wave|wave id|wave no|cart|cart id|trolley|trip|trip id|task list|tasklist|pick list|picklist|pick list no|pick list id|pick run|route|route id|задание|номер задания|лист отбора|волна|номер волны|партия|тележка|маршрут|рейс|topshiriq|tolqin|partiya|arava|топшириқ|тўлқин|партия рақами|арава|波次|波次号|拣货单|拣货单号|任务号|任务单号|拣货任务|批次|批次号|拣货车|tournee|vague|chariot|lote|ola|oleada|carro|ruta|kommissionierauftrag|kommissionierliste|welle|wagen|tur|dalga|parti|toplama listesi|araba"],
   ["tour", 0.75, "task|task id|task no|任务"],
@@ -20,10 +21,40 @@ const NAMES: [Role, number, string][] = [
   ["loc", 0.4, "to location|to loc|to bin|dest location|destination location|target location|destination|ячейка назначения|в ячейку|目标库位|emplacement destination|ubicacion destino"],
   ["sku", 1, "sku|sku id|sku code|sku no|item|item no|item id|item code|item number|article|article no|article number|product|product id|product code|part|part no|part number|material|material number|товар|код товара|артикул|номенклатура|код номенклатуры|материал|mahsulot|mahsulot kodi|tovar|artikul|маҳсулот|маҳсулот коди|商品|商品编码|商品编号|商品代码|物料|物料编码|物料号|货品|货品编码|货号|reference|ref|reference article|code article|produit|articulo|producto|referencia|codigo articulo|codigo producto|artikel|artikelnummer|artikel nr|artikelnr|materialnummer|urun|urun kodu|stok kodu|malzeme|malzeme kodu"],
   ["sku", 0.6, "item name|product name|description|item description|ean|barcode|наименование|наименование товара|название|штрихкод|nomi|商品名称|品名|条码|designation|libelle|descripcion|bezeichnung|urun adi"],
-  ["qty", 1, "qty|quantity|qty picked|picked qty|picked quantity|quantity picked|pick qty|pick quantity|units|pieces|pcs|order qty|ordered qty|order quantity|кол во|количество|колво|кол во шт|количество отобрано|отобрано|шт|кол|miqdor|miqdori|soni|dona|миқдор|миқдори|сони|数量|拣货数量|件数|实拣数量|quantite|qte|cantidad|cant|unidades|menge|anzahl|stuck|stueck|miktar|adet"],
+  ["qty", 1, "qty|quantity|qty picked|picked qty|picked quantity|quantity picked|pick qty|pick quantity|units|pieces|pcs|кол во|количество|колво|кол во шт|количество отобрано|отобрано|шт|кол|miqdor|miqdori|soni|dona|миқдор|миқдори|сони|数量|拣货数量|件数|实拣数量|quantite|qte|cantidad|cant|unidades|menge|anzahl|stuck|stueck|miktar|adet"],
+  // More languages, and systems that shorten everything.
+  ["time", 1, "conf date time|confirmation date time|picked|date picked|pick date|pick end|picked on|confirmed on|confirmed|completed on|completed|scan date|data pobrania|czas pobrania|data i czas|data i godzina|data kompletacji|data e ora prelievo|data e ora|data ora|data prelievo|ora prelievo|data hora|data e hora|data hora separacao|tijdstip|picktijd|datum tijd|час відбору|дата відбору|дата та час|іріктеу уақыты|жинау уақыты|уақыты|日時|作業日時|ピッキング日時|出庫日時|ピッキング時間|trndte|trandate|pckdte|cmpdte|lstdte|adddte|dt|dttm|ts|tstamp|date heure prelevement|fecha hora picking|toplama zamani|toplama tarihi"],
+  ["time", 0.97, "godzina|czas|ora|orario|tijd|час|уақыт|時刻|時間|tm"],
+  ["date", 1, "data|datum|дата відбору|күні|күн|日付|conf date|confirmation date|shift date|дата смены|smena sanasi"],
+  ["picker", 1, "picked by|confirmed by|completed by|picker user|pick user|scanned by|pracownik|operator wms|kompletujacy|magazynier|pakowacz|operatore|addetto|magazziniere|prelevatore|separador|operador de separacao|colaborador|funcionario|medewerker|orderpicker|працівник|комірник|збирач|оператор|қызметкер|жинаушы|пайдаланушы|қоймашы|作業者|担当者|ピッカー|ユーザー|usrid|user cd|empl|emp|emp id|oper|opr|pckr|modified by user"],
+  ["order", 1, "zamowienie|nr zamowienia|numer zamowienia|zlecenie|nr zlecenia|ordine|numero ordine|n ordine|ordine n|numero do pedido|bestelling|bestelnummer|ordernummer|ordernr|замовлення|номер замовлення|тапсырыс|тапсырыс нөмірі|тапсырыс номірі|注文番号|受注番号|オーダー番号|出荷番号|ord|ord no|ord id|ordno|ordnum|ordnbr|sales ord|transfer order|to number|delivery note|orderkey|shipment|shipment id|document no|doc no"],
+  ["tour", 0.95, "cart no|cart number|tote cart|pick run id|trasa|wozek|fala|carrello|missione|onda|carrinho|kar|хвиля|візок|маршрутный лист|арба|толқын|ウェーブ|バッチ|台車|wavkey|wave nbr|batch nbr|trip number|tour number|tour nr"],
+  ["loc", 1, "lokalizacja|lokacja|adres lokalizacji|miejsce|polozenie|ubicazione|posizione|locazione|endereco|localizacao|endereco origem|posicao|locatie|locatiecode|opslaglocatie|комірка|місце|місце зберігання|адреса|ұяшық|ұяшык|орын|мекенжай|ロケーション|棚番|棚番号|保管場所|source stor bin|source storage bin|stor bin|srcloc|src loc|frmloc|from loc id|locn|locn brcd|loc nbr|stoloc|source|from|bin loc"],
+  ["loc", 0.4, "dstloc|dest|to|destination bin|dest loc|toloc|target bin|shipping lane|staging lane|docelowa|destinazione"],
+  ["sku", 1, "towar|indeks|kod towaru|produkt|articolo|codice articolo|prodotto|produto|codigo do produto|item code|artikelcode|товар|артикул|код товару|тауар|тауар коды|商品コード|品番|品目|商品番号|itm|itm cd|itemnbr|prtnum|prdno|matnr|mat no|item nbr|itemkey"],
+  ["qty", 1, "actual qty|act qty|confirmed qty|pick qty actual|ilosc|ilosc pobrana|sztuk|szt|quantita|qta|quantita prelevata|pezzi|quantidade|qtd|qtde|aantal|hoeveelheid|кількість|к сть|саны|мөлшері|数|個数|ピッキング数|trnqty|qtypicked|untqty|pckqty|conf qty"],
+  ["qty", 0.75, "order qty|ordered qty|ordered quantity|requested qty|order quantity|qty ordered|qty requested|заказано|план|计划数量|订单数量"],
+  // "User" may be whoever typed the order in. "Picked by" can't be.
+  ["picker", 0.93, "user|user name|username|user id|login|staff|employee|пользователь|usuario|utilisateur|benutzer|kullanici|foydalanuvchi|фойдаланувчи|用户|uzytkownik|utente|gebruiker|користувач|usr|usr id"],
 ];
 
-const CJK = /[\u3400-\u9fff]/;
+// Made before the pick, or by someone who never walked.
+const EARLY =
+  /(?:^| )(?:creat\p{L}*|creation|releas\p{L}*|ordered|order date|order time|entered|entry|import\p{L}*|plann?ed|due|ship\p{L}*|deliver\p{L}*|expiry|expir\p{L}*|birth|utworzen\p{L}*|creazione|criacao|erstell\p{L}*|angelegt|besteldatum|auftragsdatum|создан\p{L}*|создал|дата заказа|дата документа|plan|план\p{L}*|buyurtma sanasi|下单\p{L}*|创建\p{L}*|订单日期)(?: |$)|^date commande$|创建|下单/u;
+/** True for "Created at", "Release time", "Order date", "Created by user": real columns, but not about the pick. */
+export const isEarly = (header: string): boolean => EARLY.test(normHeader(header));
+
+const OTHER =
+  /(?:^| )(?:status|state|type|kind|uom|unit|client|customer|cust|owner|company|warehouse|site|whse|carrier|supplier|vendor|lot|serial|weight|volume|duration|sec|seconds|min|minutes|priority|lp|lpn|pallet|tote|container|channel|country|city|reason|note|notes|comment|remarks|descr?iption|line|line no|seq|zone|dock|door|статус|тип|вид|ед|клиент|покупатель|склад|поставщик|перевозчик|вес|объем|примечание|комментарий|зона|единица|holati|turi|mijoz|ombor|stan|typ|klient|magazyn|stato|tipo|cliente|magazzino|estado|almacen|statut|client|entrepot|durum|musteri|depo|kunde|lager|einheit|cliente|status picking|smena|shift|смена)(?: |$)|状态|类型|客户|仓库|单位|备注|状態|種別|倉庫/u;
+/** True when the name plainly says something no role covers, such as "Status" or "Customer". */
+export const isOther = (header: string): boolean => OTHER.test(normHeader(header));
+
+const KINDS =
+  /(?:^| )(?:status|state|type|operation|operation type|movement|movement type|transaction|transaction type|trans type|trntyp|task type|activity|action|result|статус|тип|операция|тип операции|вид операции|движение|состояние|holati|amal|amal turi|turi|stan|operacja|stato|operazione|estado|operacion|movimiento|statut|mouvement|durum|islem|hareket|vorgang|bewegungsart)(?: |$)|状态|操作类型|类型|状態|作業種別/u;
+/** True for a column that says what kind of row it is: picks, put-aways, cancelled lines. */
+export const isRowKind = (header: string): boolean => KINDS.test(normHeader(header)) && !/(?:^| )(?:order|customer|client|заказа|клиента|unit|location|bin)(?: |$)/u.test(normHeader(header));
+
+const CJK = /[\u3040-\u30ff\u3400-\u9fff]/;
 
 /** Lower case, no accents, no punctuation, single spaces. "Order_No." → "order no". */
 export function normHeader(h: string): string {
@@ -61,8 +92,11 @@ export function matchHeader(header: string): HeaderMatch {
   const out: HeaderMatch = {};
   if (!h || h.length > 60) return out;
   const exact = EXACT.get(h);
+  // "Created at" is a time and "Order date" a date, but the pick happened later.
+  const early = EARLY.test(h);
   if (exact) {
     for (const n of exact) out[n.role] = Math.max(out[n.role] ?? 0, 0.98 * n.weight);
+    if (early) for (const role of ["time", "date", "picker"] as const) if (out[role]) out[role] = Math.min(out[role]!, 0.42);
     return out;
   }
   const padded = ` ${h} `;
@@ -76,6 +110,10 @@ export function matchHeader(header: string): HeaderMatch {
     const s = n.weight * (base + 0.35 * (n.text.length / h.length));
     if (s > (out[n.role] ?? 0)) out[n.role] = s;
   }
+  if (early) for (const role of ["time", "date", "picker"] as const) if (out[role]) out[role] = Math.min(out[role]!, 0.42);
+  // Durations and line numbers borrow the words of a time and an order.
+  if (/(?:^| )(?:sec|secs|seconds|min|mins|minutes|duration|сек|мин)(?: |$)/.test(h)) delete out.time;
+  if (/(?:^| )(?:line|line no|type|status|date|name|lines)$/.test(h) && out.order) out.order *= 0.6;
   return out;
 }
 

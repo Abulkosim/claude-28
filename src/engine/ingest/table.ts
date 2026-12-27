@@ -1,10 +1,11 @@
-import type { Table } from "../types";
+import type { SheetInfo, Table } from "../types";
+import { guessColumns } from "./columns";
 import { guessDelimiter, parseCsv } from "./csv";
 import { ReadError } from "./errors";
 import { decodeText } from "./text";
 import { TimeReader } from "./time";
-import { matchedRoles } from "./words";
-import { readXlsx } from "./xlsx";
+import { matchedRoles, normHeader } from "./words";
+import { readXlsx, type Sheet } from "./xlsx";
 
 /**
  * Bytes of a file to a table of text. Rows keep their place: the row at index
@@ -12,13 +13,17 @@ import { readXlsx } from "./xlsx";
  * stay (as empty rows). A row can be shorter than the header; blank rows at
  * the end and a totals row are dropped. `meta.totalRows` counts the rows that
  * have something in them.
+ *
+ * A workbook gives the sheet that looks most like a pick log. Sheets with the
+ * same columns (one per day) are read as one table, in the order of the
+ * workbook; rows after the first sheet then have running numbers.
+ * `options.sheet` reads that sheet alone.
  */
-export function readTable(bytes: Uint8Array, fileName: string): Table {
+export function readTable(bytes: Uint8Array, fileName: string, options: { sheet?: string } = {}): Table {
   if (bytes.length === 0) throw new ReadError("empty");
   const starts = (...sig: number[]) => sig.every((b, i) => bytes[i] === b);
   if (starts(0x50, 0x4b, 0x03, 0x04) || starts(0x50, 0x4b, 0x05, 0x06)) {
-    const { records, sheet } = readXlsx(bytes);
-    return toTable(records, { format: "xlsx", sheet });
+    return fromSheets(readXlsx(bytes), options.sheet);
   }
   if (starts(0xd0, 0xcf, 0x11, 0xe0)) {
     // A password-protected .xlsx uses the same container as the old .xls.
@@ -35,8 +40,62 @@ export function readTable(bytes: Uint8Array, fileName: string): Table {
   const hint = /^\ufeff?sep=([^\r\n])\r?\n/i.exec(text);
   const delimiter = hint ? hint[1] : guessDelimiter(text);
   const records = parseCsv(text, delimiter);
+  // ="0012" is how some systems stop Excel from eating the zeros.
+  for (const r of records) for (let c = 0; c < r.length; c++) if (r[c].charCodeAt(0) === 61) r[c] = r[c].replace(/^="(.*)"$/s, "$1");
   if (hint) records[0] = [];
   return toTable(records, { format: delimiter === "\t" ? "tsv" : "csv", delimiter, encoding });
+}
+
+function fromSheets(sheets: Sheet[], wanted?: string): Table {
+  const read = sheets.map((s) => {
+    try {
+      const table = toTable(s.records, { format: "xlsx", sheet: s.name });
+      const { mapping, confidence } = guessColumns(table);
+      const placed = (mapping.loc !== null || !!mapping.locParts) && confidence.loc! >= 0.5;
+      const timed = mapping.time !== null || mapping.date !== null;
+      return { ...s, table, error: null, grade: placed ? (timed ? 2 : 1) : 0 };
+    } catch (error) {
+      if (!(error instanceof ReadError)) throw error;
+      return { ...s, table: null, error, grade: -1 };
+    }
+  });
+  type Read = (typeof read)[number];
+  const size = (s: Read) => s.table?.meta.totalRows ?? 0;
+  let chosen = read.filter((s) => s.name === wanted).slice(0, 1);
+  if (!chosen.length) {
+    // A hidden sheet is read only when no visible one has a location in it.
+    const shown = read.filter((s) => !s.hidden);
+    const pool = shown.some((s) => s.grade > 0) || !read.some((s) => s.grade > 0) ? shown : read;
+    const top = Math.max(...pool.map((s) => s.grade));
+    const best = pool.filter((s) => s.grade === top).reduce((a, b) => (size(b) > size(a) ? b : a));
+    chosen = [best];
+    if (top === 2) {
+      const key = (s: Read) => s.table!.headers.map(normHeader).sort().join("|");
+      const seen = new Set<string>();
+      chosen = pool.filter((s) => {
+        if (s.grade !== 2 || key(s) !== key(best)) return false;
+        // The same sheet copied under another name is one shift, not two.
+        const start = JSON.stringify(s.table!.rows.slice(0, 50));
+        if (seen.has(start)) return false;
+        seen.add(start);
+        return true;
+      });
+    }
+  }
+  const [first] = chosen;
+  if (!first.table) throw first.error!;
+  const { headers, meta } = first.table;
+  let { rows } = first.table;
+  let totalRows = meta.totalRows;
+  const order = headers.map(normHeader);
+  for (const { table } of chosen.slice(1)) {
+    const theirs = table!.headers.map(normHeader);
+    const from = order.map((h, i) => (theirs[i] === h ? i : theirs.indexOf(h)));
+    rows = rows.concat(table!.rows.map((r) => (r.length ? from.map((c) => r[c] ?? "") : r)));
+    totalRows += table!.meta.totalRows;
+  }
+  const info: SheetInfo[] = read.map((s) => ({ name: s.name, read: chosen.includes(s), hidden: s.hidden, rows: size(s), log: s.grade === 2 }));
+  return { headers, rows, meta: { ...meta, totalRows, sheets: info } };
 }
 
 const blank = (r: string[]) => {

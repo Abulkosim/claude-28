@@ -1,8 +1,18 @@
 import type { ColumnMapping, Issue, Pick, PicksBuild, Role, Table } from "../types";
 import { parseQuantities } from "./quantity";
-import { TimeReader } from "./time";
+import { idColumn } from "./ids";
+import { clockReader, TimeReader } from "./time";
+import { newestFirst } from "./tours";
 
 const DAY = 86_400_000;
+
+/** False when no row has a time of day, so the log only has the order of its rows. */
+export function hasClock(table: Table, mapping: ColumnMapping): boolean {
+  const cells = (c: number | null) => (c === null ? null : table.rows.map((r) => r[c] ?? ""));
+  const [time, date] = [cells(mapping.time), mapping.date === mapping.time ? null : cells(mapping.date)];
+  const ticks = (r: TimeReader) => r.withTime > 0 && !r.midnightOnly;
+  return (!!time && ticks(clockReader(time, date !== null))) || (!!date && ticks(new TimeReader(date)));
+}
 
 /** Collects one Issue per kind: the first example and how many. */
 export class Issues {
@@ -38,7 +48,8 @@ export function locationValues(table: Table, mapping: ColumnMapping): string[] {
 
 /**
  * Rows to picks. A row without a location or with a time that can't be read
- * is left out and counted. A quantity that can't be read counts as 1.
+ * is left out and counted. So is a row with a negative quantity: that is a
+ * return. A quantity that can't be read counts as 1.
  */
 export function buildPicks(table: Table, mapping: ColumnMapping): PicksBuild {
   const issues = new Issues();
@@ -63,13 +74,11 @@ export function buildPicks(table: Table, mapping: ColumnMapping): PicksBuild {
   const column = (role: Role) => (mapping[role] === null ? null : rows.map((r) => col(r, role)));
   const timeCells = column("time");
   const dateCells = mapping.date === mapping.time ? null : column("date");
-  let time = timeCells && new TimeReader(timeCells);
+  const time = timeCells && clockReader(timeCells, dateCells !== null);
   const date = dateCells && new TimeReader(dateCells);
-  // 060512 beside a date column is 06:05:12.
-  if (time && date && time.withTime < 0.5) {
-    const hms = new TimeReader(timeCells!, { hms: true });
-    if (hms.fit > 0) time = hms;
-  }
+  const orders = idColumn(table, mapping, "order")?.values;
+  const pickers = idColumn(table, mapping, "picker")?.values;
+  const tours = idColumn(table, mapping, "tour")?.values;
   const dateHasClock = !!date && date.withTime > 0 && !date.midnightOnly;
   const timeHasDate = !!time && time.withDate > 0.5;
   const anyClock = (!!time && time.withTime > 0 && !time.midnightOnly) || dateHasClock;
@@ -92,7 +101,8 @@ export function buildPicks(table: Table, mapping: ColumnMapping): PicksBuild {
       if (locCols.length && r.length > Math.min(...locCols)) issues.add("empty-location", row, r.filter((c) => c.trim()).join(" "));
       continue;
     }
-    const picker = col(r, "picker");
+    if (quantities && quantities[i] < 0) continue;
+    const picker = pickers?.[i] ?? "";
 
     let t = picks.length * 1000;
     if (time || date) {
@@ -131,13 +141,52 @@ export function buildPicks(table: Table, mapping: ColumnMapping): PicksBuild {
     let q = 1;
     if (qty && qty[i] !== "") {
       const x = quantities![i];
-      if (Number.isNaN(x) || x < 0) issues.add("bad-quantity", row, qty[i]);
+      if (Number.isNaN(x)) issues.add("bad-quantity", row, qty[i]);
       else q = x;
     }
-    picks.push({ row, t, picker, order: col(r, "order"), tour: col(r, "tour"), loc, sku: col(r, "sku"), qty: q });
+    picks.push({ row, t, picker, order: orders?.[i] ?? "", tour: tours?.[i] ?? "", loc, sku: col(r, "sku"), qty: q });
   }
   if (lowestDay < 0) for (const p of picks) p.t -= lowestDay;
 
+  if (!anyClock && (time || date) && newestFirst(picks.map((p) => ({ row: p.row, t: Math.floor(p.t / DAY) })))) {
+    // Newest day first: the rows inside a day run backwards too.
+    for (const p of picks) {
+      const day = Math.floor(p.t / DAY) * DAY;
+      p.t = day + (perDay.get(day)! - 1) * tick - (p.t - day);
+    }
+  }
+  if (anyClock) carryOverMidnight(picks);
+
   const dated = timeHasDate || !date ? time : date;
-  return { picks, issues: issues.list(), timeFormat: dated?.label ?? null };
+  return { picks, issues: issues.list(), timeFormat: dated?.label ?? null, clock: anyClock };
+}
+
+/**
+ * A night shift is often filed under the day it began, so 00:10 on the 24th
+ * comes after 23:50 on the 24th. Within one picker's rows of one date, a
+ * single step back of more than half a day is midnight.
+ */
+function carryOverMidnight(picks: Pick[]): void {
+  const inOrder = newestFirst(picks) ? [...picks].reverse() : picks;
+  const groups = new Map<string, Pick[]>();
+  for (const p of inOrder) {
+    const key = `${Math.floor(p.t / DAY)}|${p.picker}`;
+    const g = groups.get(key);
+    if (g) g.push(p);
+    else groups.set(key, [p]);
+  }
+  for (const g of groups.values()) {
+    let at = 0;
+    let jumps = 0;
+    let back = 0;
+    for (let i = 1; i < g.length; i++) {
+      const d = g[i - 1].t - g[i].t;
+      if (d > DAY / 2) {
+        jumps++;
+        at = i;
+      } else if (d > 60_000) back++;
+    }
+    // More than one jump, or rows out of order: the file is sorted by something else.
+    if (jumps === 1 && back <= g.length * 0.05) for (let i = at; i < g.length; i++) g[i].t += DAY;
+  }
 }

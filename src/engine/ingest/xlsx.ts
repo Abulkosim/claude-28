@@ -1,9 +1,14 @@
 import { unzipSync } from "fflate";
 import { ReadError } from "./errors";
-import { matchedRoles } from "./words";
 
-/** The parts of a workbook we need: one sheet as text cells, blanks kept so row numbers match Excel. */
-export function readXlsx(bytes: Uint8Array): { records: string[][]; sheet: string } {
+export interface Sheet {
+  name: string;
+  hidden: boolean;
+  records: string[][];
+}
+
+/** Every worksheet of a workbook as text cells, blanks kept so row numbers match Excel. */
+export function readXlsx(bytes: Uint8Array): Sheet[] {
   let files: Record<string, Uint8Array>;
   try {
     files = unzipSync(bytes, {
@@ -26,12 +31,12 @@ export function readXlsx(bytes: Uint8Array): { records: string[][]; sheet: strin
     const target = attr(m[1], "Target");
     rels.set(attr(m[1], "Id"), target.startsWith("/") ? target.slice(1) : `xl/${target.replace(/^\.\//, "")}`);
   }
-  const sheets: { name: string; path: string }[] = [];
+  const sheets: { name: string; hidden: boolean; path: string }[] = [];
   let n = 0;
   for (const m of workbook.matchAll(/<(?:\w+:)?sheet\b([^>]*)>/g)) {
     n++;
     const path = rels.get(/\b\w+:id\s*=\s*["']([^"']*)/.exec(m[1])?.[1] ?? "") ?? `xl/worksheets/sheet${n}.xml`;
-    if (byName.has(path.toLowerCase())) sheets.push({ name: unescape(attr(m[1], "name")), path });
+    if (byName.has(path.toLowerCase())) sheets.push({ name: unescape(attr(m[1], "name")), hidden: /hidden/i.test(attr(m[1], "state")), path });
   }
   if (!sheets.length) throw new ReadError("zip", "no worksheet inside");
 
@@ -39,20 +44,7 @@ export function readXlsx(bytes: Uint8Array): { records: string[][]; sheet: strin
   const styles = readStyles(text("xl/styles.xml"));
   const date1904 = /<(?:\w+:)?workbookPr\b[^>]*\bdate1904\s*=\s*["'](?:1|true)["']/.test(workbook);
 
-  // The pick log is the sheet whose header we recognise; between equals, the longest one.
-  let best: { records: string[][]; sheet: string } | null = null;
-  let bestScore = -1;
-  for (const s of sheets) {
-    const records = readSheet(text(s.path), shared, styles, date1904);
-    let words = 0;
-    for (const r of records.slice(0, 40)) words = Math.max(words, matchedRoles(r));
-    const score = (words >= 3 ? 1e9 : 0) + records.length;
-    if (score > bestScore) {
-      bestScore = score;
-      best = { records, sheet: s.name };
-    }
-  }
-  return best!;
+  return sheets.map(({ name, hidden, path }) => ({ name, hidden, records: readSheet(text(path), shared, styles, date1904) }));
 }
 
 function attr(tag: string, name: string): string {
@@ -138,6 +130,13 @@ function serialText(x: number, date1904: boolean): string {
 
 const NONE: string[] = [];
 
+/** "A" is 0, "AA" is 26. */
+function columnIndex(letters: string): number {
+  let col = 0;
+  for (let i = 0; i < letters.length; i++) col = col * 26 + (letters.charCodeAt(i) & 31);
+  return col - 1;
+}
+
 function readSheet(xml: string, shared: string[], styles: Style[], date1904: boolean): string[][] {
   const p = /<(\w+:)?worksheet\b/.exec(xml)?.[1] ?? "";
   const closeCell = `</${p}c>`;
@@ -169,11 +168,7 @@ function readSheet(xml: string, shared: string[], styles: Style[], date1904: boo
       continue;
     }
     const ref = /(?:^|\s)r\s*=\s*["']([A-Z]+)/i.exec(attrs)?.[1];
-    if (ref) {
-      col = 0;
-      for (let i = 0; i < ref.length; i++) col = col * 26 + (ref.charCodeAt(i) & 31);
-      col--;
-    } else col++;
+    col = ref ? columnIndex(ref) : col + 1;
     if (attrs.endsWith("/")) continue;
     const end = xml.indexOf(closeCell, tag.lastIndex);
     if (end < 0) break;
@@ -207,5 +202,24 @@ function readSheet(xml: string, shared: string[], styles: Style[], date1904: boo
     row[col] = value;
   }
   flush();
+  fillMerged(xml, records);
   return records;
+}
+
+/** A cell merged over several rows holds its value in the first one only. Give it to all of them. */
+function fillMerged(xml: string, records: string[][]): void {
+  const from = xml.search(/<(?:\w+:)?mergeCells\b/);
+  if (from < 0) return;
+  for (const m of xml.slice(from).matchAll(/<(?:\w+:)?mergeCell\b[^>]*\bref\s*=\s*["']([A-Z]+)(\d+):[A-Z]+(\d+)["']/g)) {
+    const col = columnIndex(m[1]);
+    const top = Number(m[2]) - 1;
+    const value = records[top]?.[col] ?? "";
+    if (value === "") continue;
+    for (let r = top + 1; r < Math.min(Number(m[3]), records.length); r++) {
+      const row = records[r];
+      if (!row.length) continue;
+      while (row.length <= col) row.push("");
+      if (row[col] === "") row[col] = value;
+    }
+  }
 }

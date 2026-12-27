@@ -1,14 +1,16 @@
 import type { ColumnGuess, ColumnMapping, Role, Table } from "../types";
 import { guessLocationPattern, splitLocation } from "./location";
 import { parseQuantities } from "./quantity";
-import { TimeReader } from "./time";
-import { locPart, matchHeader, normHeader, PART_ORDER, type LocPart } from "./words";
+import { clockReader, digitClock, TimeReader } from "./time";
+import { isEarly, isOther, isRowKind, locPart, matchHeader, normHeader, PART_ORDER, type LocPart } from "./words";
 
 const ROLES: Role[] = ["time", "date", "picker", "order", "tour", "loc", "sku", "qty"];
 
 /** How far the values alone can be trusted to name a role. */
 const ALONE: Record<Role, number> = { time: 0.85, date: 0.75, loc: 0.8, picker: 0.65, order: 0.65, tour: 0, sku: 0.6, qty: 0.65 };
 const ENOUGH = 0.45;
+/** The most a column gets when only its values speak for it and its name is strange. */
+const UNSURE = 0.55;
 
 // "col1", "x", "": a name that says nothing.
 const NAMELESS = /^(?:(?:col|column|field|f|c|unnamed|столбец|колонка|поле|ustun|列|字段|spalte|colonne|columna)?\s*\d*|\p{L})$/u;
@@ -17,6 +19,8 @@ const NAMELESS = /^(?:(?:col|column|field|f|c|unnamed|столбец|колон�
 export function guessColumns(table: Table): ColumnGuess {
   const rows = table.rows.slice(0, 5000).filter((r) => r.some((c) => c.trim() !== ""));
   const scores: { role: Role; col: number; score: number }[] = [];
+  /** The same without holding back for a name we don't know. */
+  const guesses: { role: Role; col: number; score: number }[] = [];
   const looksLoc: number[] = [];
   for (let col = 0; col < table.headers.length; col++) {
     const names = matchHeader(table.headers[col]);
@@ -24,14 +28,19 @@ export function guessColumns(table: Table): ColumnGuess {
     looksLoc[col] = values.loc * Math.max(names.loc ?? 0, 0.8);
     // A name that means something else ("status") must not be taken for a picker because it has few values.
     const nameless = NAMELESS.test(normHeader(table.headers[col]));
+    const early = isEarly(table.headers[col]);
+    const other = isOther(table.headers[col]) || isRowKind(table.headers[col]);
     for (const role of ROLES) {
       let named = names[role] ?? 0;
       if (role === "time") named = Math.max(named, (names.date ?? 0) * 0.97);
       if (role === "date") named = Math.max(named, (names.time ?? 0) * 0.9);
       const v = values[role];
-      const alone = v * ALONE[role] * (nameless ? 1 : role === "time" || role === "loc" ? 0.8 : 0.6);
+      const free = v * ALONE[role];
+      const about = role === "time" || role === "date" || role === "picker";
+      const alone = free * (nameless ? 1 : role === "time" || role === "date" || role === "loc" ? 0.8 : 0.6) * (early && about ? 0.5 : 1);
       const score = Math.max(named * (0.35 + 0.65 * Math.min(1, v / 0.4)), alone);
       if (score > 0.15) scores.push({ role, col, score });
+      if (free > 0.4 && !(other && !about) && !(other && role === "picker")) guesses.push({ role, col, score: early && about ? free / 2 : free });
     }
   }
   scores.sort((a, b) => b.score - a.score || a.col - b.col);
@@ -55,6 +64,21 @@ export function guessColumns(table: Table): ColumnGuess {
     if (score < ENOUGH || mapping[role] !== null || used.has(col) || (parts && role === "loc")) continue;
     take(role, col, score);
   }
+  const values = (col: number) => rows.map((r) => (r[col] ?? "").trim());
+  const maybe = (col: number | null) => (col === null ? null : values(col));
+  if (mapping.tour !== null && !isTrip(values(mapping.tour), maybe(mapping.picker), maybe(mapping.order))) {
+    used.delete(mapping.tour);
+    mapping.tour = null;
+    delete confidence.tour;
+  }
+  // A column in a language or a code we don't know. Offered at a confidence that asks for a look.
+  guesses.sort((a, b) => b.score - a.score || a.col - b.col);
+  for (const { role, col, score } of guesses) {
+    if (mapping[role] !== null || used.has(col) || role === "loc" || role === "tour") continue;
+    if ((role === "time" || role === "date") && (mapping.time !== null || mapping.date !== null)) continue;
+    if (role === "picker" && new Set(values(col)).size < 2) continue;
+    take(role, col, Math.min(score, UNSURE));
+  }
   // Nothing works without a location, so offer the best there is and let the low number say so.
   if (mapping.loc === null && !parts) {
     const s = scores.find((x) => x.role === "loc" && !used.has(x.col));
@@ -62,7 +86,7 @@ export function guessColumns(table: Table): ColumnGuess {
   }
   // A date column is only needed when the time column has no date in it.
   if (mapping.time !== null && mapping.date !== null) {
-    const t = new TimeReader(rows.map((r) => r[mapping.time!] ?? ""));
+    const t = clockReader(values(mapping.time), true);
     if (t.withDate > 0.5) {
       mapping.date = null;
       delete confidence.date;
@@ -114,9 +138,25 @@ function namedParts(headers: string[], rows: string[][]): Parts | null {
       zones.set(key, (zones.get(key) ?? new Set()).add(r[found[0].col] ?? ""));
     }
     const shared = [...zones.values()].filter((z) => z.size > 1).length;
-    if (shared < Math.max(2, zones.size * 0.05)) found.shift();
+    if (shared < Math.max(2, zones.size * 0.05) || zoneWanders(headers, rows, found.map((f) => f.col))) found.shift();
   }
   return { cols: found.map((f) => f.col), score: 0.95 };
+}
+
+/** True when the same item sits on the same shelf in several zones: then the zone is about something else. */
+function zoneWanders(headers: string[], rows: string[][], [zone, ...place]: number[]): boolean {
+  const sku = headers.findIndex((h) => (matchHeader(h).sku ?? 0) > 0.7);
+  if (sku < 0) return false;
+  const seen = new Map<string, { n: number; zones: Set<string> }>();
+  for (const r of rows) {
+    const key = [...place, sku].map((c) => r[c] ?? "").join("|");
+    const s = seen.get(key) ?? { n: 0, zones: new Set<string>() };
+    s.n++;
+    s.zones.add(r[zone] ?? "");
+    seen.set(key, s);
+  }
+  const twice = [...seen.values()].filter((s) => s.n > 1);
+  return twice.length >= 5 && twice.filter((s) => s.zones.size > 1).length > twice.length * 0.3;
 }
 
 /** Neighbouring columns without names whose values count like aisle, bay and level. */
@@ -138,6 +178,35 @@ function bareParts(headers: string[], rows: string[][]): Parts | null {
     if (!best || score > best.score) best = { cols: three ? [c, c + 1, c + 2] : [c, c + 1], score };
   }
   return best;
+}
+
+/**
+ * True when a "trip" column names walks. A number that changes on every row is
+ * a task, and one that several people work on at once is a wave or a route:
+ * trips built from those would be one line or a whole shift long.
+ */
+export function isTrip(trips: string[], pickers: string[] | null, orders: string[] | null): boolean {
+  const lines = new Map<string, number>();
+  const people = new Map<string, Set<string>>();
+  const loads = new Map<string, Set<string>>();
+  let n = 0;
+  trips.forEach((t, i) => {
+    if (!t) return;
+    n++;
+    lines.set(t, (lines.get(t) ?? 0) + 1);
+    if (pickers) people.set(t, (people.get(t) ?? new Set()).add(pickers[i]));
+    if (orders) {
+      const key = `${t}|${pickers?.[i] ?? ""}`;
+      loads.set(key, (loads.get(key) ?? new Set()).add(orders[i]));
+    }
+  });
+  if (n >= 20 && lines.size > n * 0.8) return false;
+  if (!orders) return true;
+  const busy = [...lines.keys()].filter((t) => lines.get(t)! > 1);
+  if (pickers && busy.filter((t) => people.get(t)!.size > 1).length > busy.length * 0.3) return false;
+  const sizes = [...loads.values()].map((s) => s.size).sort((a, b) => a - b);
+  // Nobody pushes a cart with two dozen orders on it.
+  return (sizes[sizes.length >> 1] ?? 0) <= 24;
 }
 
 /** 0..1 for each role, from the values only. 0 means the values rule the role out. */
@@ -171,7 +240,9 @@ function valueScores(all: string[], namedTime: boolean): Record<Role, number> {
   } else out.loc = 0.1;
 
   // Time.
-  const t = new TimeReader(values);
+  let t = new TimeReader(values);
+  // 080029 under a header that says time is a clock, not the day number 80029.
+  if (namedTime && (t.fit < 0.95 || t.numeric > 0.5) && digitClock(values)) t = new TimeReader(values, { hms: true });
   const numericGuess = t.numeric > 0.5 && !namedTime;
   if (t.fit > 0.5) {
     const dateOnly = t.withTime < 0.1 || t.midnightOnly;
@@ -180,7 +251,7 @@ function valueScores(all: string[], namedTime: boolean): Record<Role, number> {
     if (dateOnly) out.date = distinct > 100 || (out.loc > 0.8 && distinct > 40) ? 0.1 : score;
     else out.time = score;
     if (out.time > 0.7 || out.date > 0.7) out.loc *= 0.2;
-  } else if (namedTime && new TimeReader(values, { hms: true }).fit > 0.9) out.time = 0.5;
+  }
 
   // Quantity.
   const q = parseQuantities(values);

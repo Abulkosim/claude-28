@@ -10,7 +10,10 @@ const WORDS = /[\p{L}\p{M}\p{N}]+/gu;
 function cut(code: string, mode: Mode, widths?: number[]): string[] | null {
   if (mode === "sep") return code.match(WORDS);
   if (mode === "class") return code.match(RUNS);
-  const bare = (code.match(WORDS) ?? []).join("");
+  let bare = (code.match(WORDS) ?? []).join("");
+  // Saved as a number, 010203 lost its zero.
+  const full = (widths ?? []).reduce((a, b) => a + b, 0);
+  if (bare.length === full - 1 && widths![0] > 1 && /^[1-9]\d+$/.test(bare)) bare = `0${bare}`;
   let at = 0;
   const out: string[] = [];
   for (const w of widths ?? []) {
@@ -67,8 +70,23 @@ interface Column {
   distinct: number;
   cls: Class;
   max: number;
+  /** How full the range of numbers is, 0..1, counting in the step they use (010, 020, 030). */
+  spread: number;
   /** Share of the codes that have the most common value. */
   top: number;
+}
+
+/** The regular step of a set of numbers: 10 for 010, 020, 030. 1 when there is none, or too few to say. */
+export function stepOf(numbers: Iterable<number>): number {
+  const all = [...new Set(numbers)];
+  if (all.length < 8) return 1;
+  for (const step of [100, 50, 25, 20, 10, 5, 4, 3, 2]) {
+    const rest = new Map<number, number>();
+    for (const x of all) rest.set(x % step, (rest.get(x % step) ?? 0) + 1);
+    // One stray number must not hide the step.
+    if (Math.max(...rest.values()) >= Math.max(all.length * 0.97, Math.min(all.length, 8)) && (rest.size === 1 || all.length > 30)) return step;
+  }
+  return 1;
 }
 
 function columnsOf(cuts: string[][]): Column[] {
@@ -77,6 +95,7 @@ function columnsOf(cuts: string[][]): Column[] {
     const count = new Map<string, number>();
     const cls = { D: 0, L: 0, M: 0 };
     let max = 0;
+    let min = Infinity;
     for (const c of cuts) {
       const t = c[i].toUpperCase();
       count.set(t, (count.get(t) ?? 0) + 1);
@@ -84,10 +103,15 @@ function columnsOf(cuts: string[][]): Column[] {
     for (const [t, k] of count) {
       const kind = classOf(t);
       cls[kind] += k;
-      if (kind === "D") max = Math.max(max, Number(t));
+      if (kind === "D") {
+        max = Math.max(max, Number(t));
+        min = Math.min(min, Number(t));
+      }
     }
+    const numbers = [...count.keys()].filter((t) => classOf(t) === "D").map(Number);
+    const spread = numbers.length > 1 ? count.size / ((max - min) / stepOf(numbers) + 1) : 1;
     const main = (Object.keys(cls) as Class[]).reduce((a, b) => (cls[b] > cls[a] ? b : a));
-    return { distinct: count.size, cls: cls[main] >= cuts.length * 0.95 ? main : "M", max, top: Math.max(...count.values()) / cuts.length };
+    return { distinct: count.size, cls: cls[main] >= cuts.length * 0.95 ? main : "M", max, spread, top: Math.max(...count.values()) / cuts.length };
   });
 }
 
@@ -114,7 +138,7 @@ export function guessLocationPattern(codes: string[]): LocationPattern {
   const sample = step === 1 ? all : all.filter((_, i) => i % step === 0);
 
   const words = majority(sample.map((c) => cut(c, "sep")));
-  const runs = majority(sample.map((c) => cut(c, "class")));
+  const runs = majority(withLostZeros(sample).map((c) => cut(c, "class")));
   const wordCols = columnsOf(words);
   const runCols = columnsOf(runs);
 
@@ -122,7 +146,7 @@ export function guessLocationPattern(codes: string[]): LocationPattern {
   let cuts = split.mode === "sep" ? words : runs;
   let cols = split.mode === "sep" ? wordCols : runCols;
 
-  if (cols.filter((c) => varies(c, cuts.length)).length < 3) {
+  {
     const widths = fixedWidths(runs, runCols);
     if (widths) {
       const fixed = sample.map((c) => cut(c, "fixed", widths)).filter((c): c is string[] => !!c);
@@ -134,7 +158,7 @@ export function guessLocationPattern(codes: string[]): LocationPattern {
     }
   }
 
-  const pattern: LocationPattern = { split, roles: assignRoles(cols, cuts.length), fit: 0, examples: [] };
+  const pattern: LocationPattern = { split, roles: assignRoles(cols, cuts), fit: 0, examples: [] };
   // Examples come from the majority, spread over the file, and settle what kind of token a bay is.
   const main = cols.map((c) => c.cls);
   const good: { code: string; tokens: string[] }[] = [];
@@ -183,17 +207,31 @@ function fixedWidths(cuts: string[][], cols: Column[]): number[] | null {
       widths.push(w);
       continue;
     }
-    const pieces = cutDigits(cuts.filter((c) => c[i].length === w).map((c) => c[i]), w, varying === 1 && !cols.slice(0, i).some((c) => c.cls === "L"));
+    const alone = varying === 1 && !cols.slice(0, i).some((c) => c.cls === "L");
+    const pieces = cutDigits(cuts.filter((c) => c[i].length === w).map((c) => c[i]), w, alone, varying);
     if (pieces.length > 1) cutAny = true;
     widths.push(...pieces);
   }
   return cutAny ? widths : null;
 }
 
+/** Codes that are all digits, some one digit short: those lost a leading zero in Excel. */
+function withLostZeros(codes: string[]): string[] {
+  let long = 0;
+  for (const c of codes) long = Math.max(long, c.length);
+  if (long < 4 || long > 10) return codes;
+  let short = 0;
+  for (const c of codes) {
+    if (!/^[1-9]\d+$/.test(c) || c.length < long - 1) return codes;
+    if (c.length === long - 1) short++;
+  }
+  return short ? codes.map((c) => c.padStart(long, "0")) : codes;
+}
+
 /** With few codes there is nothing to measure, so cut the way people do. */
 const USUAL: Record<number, number[]> = { 4: [2, 2], 5: [2, 2, 1], 6: [2, 2, 2], 7: [2, 3, 2], 8: [2, 2, 2, 2] };
 
-function cutDigits(values: string[], w: number, alone: boolean): number[] {
+function cutDigits(values: string[], w: number, alone: boolean, varying: number): number[] {
   const n = values.length;
   const stat = (from: number, len: number) => {
     const seen = new Set<number>();
@@ -208,14 +246,20 @@ function cutDigits(values: string[], w: number, alone: boolean): number[] {
       if (x > max) max = x;
     }
     // Numbers past 20 that never end in 7, 8 or 9 are not a sequence: the last digit is a level.
-    const glued = len > 1 && max >= 20 && lastDigit <= 6;
-    return { density: glued ? 0.05 : seen.size / (max - min + 1), distinct: seen.size };
+    // Numbers that go up in tens or fives are, though: 005, 010, 015.
+    const step = stepOf(seen);
+    const glued = step === 1 && len > 1 && max >= 20 && lastDigit <= 6;
+    return { density: glued ? 0.05 : seen.size / ((max - min) / step + 1), distinct: seen.size, max, glued };
   };
   if (w < 2 || w > 10) return [w];
   const whole = stat(0, w);
+  // "B312" as level 3, bay 12: many first digits, but the last two never pass 60.
+  if (w === 3 && !alone && n >= 20 && whole.max >= 200 && stat(1, 2).max <= 60 && stat(1, 2).distinct > 6) return [1, 2];
   if (n < 40) {
+    if (w === 3 && varying < 3 && whole.glued && n >= 12) return [2, 1];
     if (w <= 3) return alone ? [w - Math.ceil(w / 2), Math.ceil(w / 2)] : [w];
     // Digits after a letter are bay and level, with a wider bay when the length is odd.
+    if (varying > 2 && w === 3) return [w];
     if (!alone && w === 5) return [3, 2];
     if (!alone && w === 6) return [3, 3];
     return USUAL[w] ?? [w];
@@ -224,7 +268,7 @@ function cutDigits(values: string[], w: number, alone: boolean): number[] {
   if (whole.density >= 0.5 && !alone) return [w];
   if (w === 2) return alone ? [1, 1] : [w];
   // Three digits after a letter: "bay, level" only when the last digit stays in a small range.
-  if (w === 3 && !alone && stat(2, 1).distinct > 6) return [w];
+  if (w === 3 && !alone && (stat(2, 1).distinct > 6 || (varying > 2 && !whole.glued))) return [w];
 
   const memo = new Map<number, number>();
   const density = (from: number, len: number) => {
@@ -252,16 +296,30 @@ function cutDigits(values: string[], w: number, alone: boolean): number[] {
   return best;
 }
 
-function assignRoles(cols: Column[], n: number): TokenRole[] {
+/**
+ * True when a last number adds nothing: every place is already told apart
+ * without it. That is a check digit, and it must not be taken for the bay.
+ */
+function isCheck(cuts: string[][], cols: Column[], i: number): boolean {
+  if (cuts.length < 40 || cols[i].cls !== "D" || cols[i].distinct <= 10) return false;
+  const rest = new Set(cuts.map((c) => c.filter((_, k) => k !== i).join("-")));
+  return rest.size >= new Set(cuts.map((c) => c.join("-"))).size * 0.995;
+}
+
+function assignRoles(cols: Column[], cuts: string[][]): TokenRole[] {
+  const n = cuts.length;
   const roles: TokenRole[] = cols.map(() => "ignore");
   const v = cols.map((c, i) => (varies(c, n) ? i : -1)).filter((i) => i >= 0);
   if (!cols.length) return roles;
+  if (v.length >= 3 && isCheck(cuts, cols, v[v.length - 1])) v.pop();
 
   // How many bays a token could count. In a small file the biggest number says more than the number of values.
   const size = (i: number) => {
     const c = cols[i];
     if (c.cls === "M") return 0;
-    return (c.distinct + (n < 60 && c.cls === "D" ? Math.min(60, c.max) / 2 : 0)) * (c.cls === "L" ? 0.5 : 1);
+    // A few numbers thrown over a wide range are not the places along an aisle.
+    const thin = c.cls === "D" && n >= 60 && c.spread < 0.15 ? 0.2 : 1;
+    return thin * (c.distinct + (n < 60 && c.cls === "D" ? Math.min(60, c.max) / 2 : 0)) * (c.cls === "L" ? 0.5 : 1);
   };
   const pickBay = (among: number[]) => {
     const top = Math.max(...among.map(size));
@@ -272,6 +330,8 @@ function assignRoles(cols: Column[], n: number): TokenRole[] {
     // One aisle, or one bay: use a constant token for the other half.
     const label = (i: number) => cols[i].cls === "L" && cols[i + 1]?.cls === "D";
     if (v.length === 0) {
+      // A single place such as A-1-1: read it the usual way.
+      if (cols.length === 3 && cols[0].cls === "L" && cols[1].cls === "D") return ["aisle", "bay", "level"];
       const nums = cols.map((_, i) => i).filter((i) => cols[i].cls === "D");
       const bay = nums.length > 1 ? nums[1] : (nums[0] ?? cols.length - 1);
       if (bay > 0) roles[bay - 1] = "aisle";
@@ -293,6 +353,14 @@ function assignRoles(cols: Column[], n: number): TokenRole[] {
   }
 
   let [first, ...rest] = v;
+  // "A-5-2" in a building with one aisle: a letter that never changes, then a longer and a shorter count.
+  const label = first === 1 && cols[0].cls === "L" && [...new Set(cuts.map((c) => c[0].toUpperCase()))].some((t) => t.length <= 2);
+  if (v.length === 2 && label && cols[first].cls === "D" && size(first) > size(rest[0]) && cols[rest[0]].distinct <= 10) {
+    roles[0] = "aisle";
+    roles[first] = "bay";
+    roles[rest[0]] = "level";
+    return roles;
+  }
   if (rest.length >= 2 && cols[first].distinct <= 6) {
     const [second, third] = rest;
     const lettersThenDigits = cols[second].cls === "L" && cols[third].cls === "D";

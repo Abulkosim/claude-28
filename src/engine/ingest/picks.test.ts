@@ -125,16 +125,17 @@ describe("buildPicks", () => {
       ],
       issues: [],
       timeFormat: null,
+      clock: false,
     });
   });
 
   it("counts what it could not use, with the first example", () => {
     const rows = [["06:00", "A-1", "1"], ["06:01", "", "1"], ["06:02", "A-2", "many"], ["06:03", "A-3"], ["06:04", "A-4", ""], ["06:05"], ["", "", ""], ["06:06", " ", "2"], ["06:07", "A-5", "-3"]];
     const b = buildPicks(table(["t", "l", "q"], rows), { ...none, time: 0, loc: 1, qty: 2 });
-    expect(b.picks.map((p) => [p.loc, p.qty])).toEqual([["A-1", 1], ["A-2", 1], ["A-3", 1], ["A-4", 1], ["A-5", 1]]);
+    expect(b.picks.map((p) => [p.loc, p.qty])).toEqual([["A-1", 1], ["A-2", 1], ["A-3", 1], ["A-4", 1]]);
     expect(b.issues).toEqual([
       { kind: "empty-location", row: 3, count: 2, example: "06:01 1" },
-      { kind: "bad-quantity", row: 4, count: 2, example: "many" },
+      { kind: "bad-quantity", row: 4, count: 1, example: "many" },
       { kind: "short-row", row: 5, count: 2, example: "06:03,A-3" },
     ]);
   });

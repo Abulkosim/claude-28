@@ -75,6 +75,17 @@ async function main() {
     if (!u.startsWith(URL) && !u.startsWith("data:") && !u.startsWith("blob:")) outside.push(u);
   });
 
+  // The page replays the shift once when it opens. For a still picture, send the replay to its end.
+  const settle = async (pg) => {
+    const slider = pg.getByRole("slider").first();
+    await slider.focus();
+    await pg.keyboard.press("End");
+    await pg.evaluate(() => {
+      document.activeElement?.blur();
+      window.scrollTo(0, 0);
+    });
+    await pg.waitForTimeout(900);
+  };
   const headline = () => page.locator("h1").first().innerText();
   const verdict = async () => {
     await page.waitForFunction(() => /\d/.test(document.querySelector("h1")?.textContent ?? "") && !document.querySelector("[aria-busy=true]"), null, {
@@ -119,19 +130,19 @@ async function main() {
   }
   if (shots) {
     mkdirSync(join(root, "docs"), { recursive: true });
-    await page.waitForTimeout(600);
+    await settle(page);
     await page.screenshot({ path: join(root, "docs", "verdict.png") });
   }
 
   // 2. The replay ends on the headline numbers.
-  await page.keyboard.press("Space");
-  await page.waitForTimeout(700);
-  if (shots) await page.screenshot({ path: join(root, "docs", "replay.png") });
-  await page.keyboard.press("Space");
-  await page.keyboard.press("End");
-  await page.waitForTimeout(300);
-  const body = (await page.locator("body").innerText()).replace(/\s+/g, " ");
-  check("replay: counters end on the totals", body.includes(km(sample.walked)) && body.includes(km(sample.walked - sample.best)));
+  await settle(page);
+  const counters = (await page.locator("body").innerText()).replace(/\s+/g, " ");
+  const tail = counters.slice(counters.lastIndexOf("1\u00d7"));
+  check(
+    "replay: counters end on the totals",
+    tail.includes(km(sample.walked)) && tail.includes(km(sample.walked - sample.best)),
+    tail.slice(0, 80),
+  );
 
   // 3. Best order removes the red sentence's number from the drawing but not the headline.
   await page.keyboard.press("b");
@@ -150,7 +161,10 @@ async function main() {
     await page.waitForTimeout(200);
     h = await headline();
     check(`language ${label}: headline is translated`, h.includes(word) && !/This shift/.test(h), h);
-    if (shots && label === "Русский") await page.screenshot({ path: join(root, "docs", "verdict-ru.png") });
+    if (shots && label === "Русский") {
+      await settle(page);
+      await page.screenshot({ path: join(root, "docs", "verdict-ru.png") });
+    }
   }
   await page.getByRole("button", { name: /^(Language|Язык|Til|语言)$/ }).first().click();
   await page.getByRole("menuitemradio", { name: "English" }).or(page.getByRole("menuitem", { name: "English" })).first().click();
@@ -161,7 +175,10 @@ async function main() {
   for (const name of ["split-columns.csv", "sklad-smena.csv", "wave-export.xlsx", "already-good.csv", "carts-no-column.csv", "cart-reused.csv", "transactions.csv"]) {
     await open(name);
     await onCheck();
-    if (shots && name === "sklad-smena.csv") await page.screenshot({ path: join(root, "docs", "check.png") });
+    if (shots && name === "sklad-smena.csv") {
+      await page.waitForTimeout(1000);
+      await page.screenshot({ path: join(root, "docs", "check.png") });
+    }
     await count();
     h = await verdict();
     const want = cli(join(fixtures, name));
@@ -197,7 +214,10 @@ async function main() {
   });
   await onCheck();
   check("no order column: the count is held back", await page.getByRole("button", { name: "Count anyway" }).isVisible());
-  if (shots) await page.screenshot({ path: join(root, "docs", "doubt.png") });
+  if (shots) {
+    await page.waitForTimeout(1000);
+    await page.screenshot({ path: join(root, "docs", "doubt.png") });
+  }
 
   // 8. The report is one page.
   await open("sklad-smena.csv");
@@ -222,14 +242,13 @@ async function main() {
     const p2 = await phone.newPage();
     await p2.goto(URL);
     await p2.waitForFunction(() => /\d/.test(document.querySelector("h1")?.textContent ?? ""), null, { timeout: 60_000 });
-    await p2.waitForTimeout(800);
-    await p2.screenshot({ path: join(root, "docs", "phone.png") });
+    await settle(p2);
     await phone.close();
     const night = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: "dark" });
     const p3 = await night.newPage();
     await p3.goto(URL);
     await p3.waitForFunction(() => /\d/.test(document.querySelector("h1")?.textContent ?? ""), null, { timeout: 60_000 });
-    await p3.waitForTimeout(800);
+    await settle(p3);
     await p3.screenshot({ path: join(root, "docs", "verdict-night.png") });
     await night.close();
   }

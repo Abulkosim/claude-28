@@ -42,6 +42,14 @@ interface Place {
   pos: number;
 }
 
+/** Habits of naming aisles that the drawing took into account. */
+export interface FloorNotes {
+  /** Only every second, or fifth, or tenth aisle name is in use: the step, and the first names. */
+  step: { by: number; names: string[] } | null;
+  /** "01L" and "01R" are the two sides of aisle 01: how many aisles have sides, and an example. */
+  sides: { aisles: number; names: string[] } | null;
+}
+
 const positive = (x: number, fallback: number) => (Number.isFinite(x) && x > 0 ? x : fallback);
 
 /** Location codes to a floor plan. */
@@ -53,7 +61,7 @@ export function buildFloor(picks: Pick[], pattern: LocationPattern, params: Floo
  * The floor, and one spelling for each shelf: "a-7-3" and "A-07-3" are the
  * same place, so `spelling` gives both the one that is used most.
  */
-export function planFloor(picks: Pick[], pattern: LocationPattern, params: FloorParams): { floor: FloorBuild; spelling: Map<string, string> } {
+export function planFloor(picks: Pick[], pattern: LocationPattern, params: FloorParams): { floor: FloorBuild; spelling: Map<string, string>; notes: FloorNotes } {
   const counts = new Map<string, number>();
   for (const p of picks) counts.set(p.loc, (counts.get(p.loc) ?? 0) + 1);
 
@@ -99,7 +107,8 @@ export function planFloor(picks: Pick[], pattern: LocationPattern, params: Floor
   const words = [...labels.keys()].filter(word);
   if (words.length && words.length <= labels.size * 0.34 && labels.size - words.length >= 3) leaveOut((p) => word(p.key));
 
-  const spot = aisleSpots(new Set(places.map((p) => p.key)), params.pairedRacks, labels);
+  const sides = joinSides(places, labels, counts);
+  const spot = aisleSpots(new Set(places.map((p) => p.key)), params.pairedRacks, labels, picks.length);
   numberBays(places, spot.order, params.oddEvenFacing);
   const limit = strayLimit(places);
   if (limit < Infinity) leaveOut((p) => p.pos > limit);
@@ -148,7 +157,37 @@ export function planFloor(picks: Pick[], pattern: LocationPattern, params: Floor
     bays,
     unknown,
   };
-  return { floor, spelling };
+  return { floor, spelling, notes: { step: spot.step, sides } };
+}
+
+/**
+ * 01L and 01R, or 01A and 01B, are the left and the right of one walking aisle.
+ * That takes nearly every aisle to have a number and one of the two letters,
+ * and most numbers to come with both. The letter goes to the rest of the code.
+ */
+function joinSides(places: Place[], labels: Map<string, string>, counts: Map<string, number>): FloorNotes["sides"] {
+  const cut = new Map<string, { base: string; side: string }>();
+  for (const key of new Set(places.map((p) => p.key))) {
+    const m = /^(.*\d)-?([LRAB])$/.exec(key);
+    if (!m) return null;
+    cut.set(key, { base: m[1], side: m[2] });
+  }
+  const sides = new Set([...cut.values()].map((c) => c.side));
+  const both = new Map<string, number>();
+  for (const { base } of cut.values()) both.set(base, (both.get(base) ?? 0) + 1);
+  if (sides.size !== 2 || !(sides.has("L") ? sides.has("R") : sides.has("A") && sides.has("B"))) return null;
+  if (both.size < 3 || [...both.values()].filter((n) => n === 2).length < both.size * 0.7 || counts.size < 10) return null;
+  const names = [...cut.keys()].sort(naturalCompare).slice(0, 2).map((k) => labels.get(k)!);
+  for (const [key, { base }] of cut) {
+    const label = labels.get(key)!.replace(/-?[LRAB]$/, "");
+    if (label.length > (labels.get(base)?.length ?? -1)) labels.set(base, label);
+  }
+  for (const p of places) {
+    const { base, side } = cut.get(p.key)!;
+    p.key = base;
+    p.rest = `${side}-${p.rest}`;
+  }
+  return { aisles: both.size, names };
 }
 
 interface Name {
@@ -167,6 +206,8 @@ function nameOf(key: string): Name {
   return { key, group: key.slice(0, at), n: ordinal(key.slice(at)), letter: true };
 }
 
+const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
+
 /** I, O and Q look like 1 and 0. In Russian: Й, О, Щ and the letters that have no sound. */
 const NOT_USED = [9, 15, 17];
 const NOT_USED_RU = [10, 15, 26, 27, 28, 29];
@@ -179,22 +220,45 @@ const MOST_MISSING = 5;
  * from still stands there, so 01, 02, 05 leaves room for 03 and 04. With
  * paired racks, 1 faces 2 and 3 faces 4 by name.
  */
-function aisleSpots(present: Set<string>, paired: boolean, labels: Map<string, string>) {
+function aisleSpots(present: Set<string>, paired: boolean, labels: Map<string, string>, picks: number) {
   const order = [...present].sort(naturalCompare);
   const at = new Map<string, number>();
   const names: string[] = [];
   const groups = new Map<string, Name[]>();
+  const stepped = new Map<Name[], { by: number; from: number }>();
   for (const key of order) {
     const name = nameOf(key);
     const id = `${name.group}|${Number.isNaN(name.n) ? "?" : name.letter ? "a" : "1"}`;
     groups.set(id, [...(groups.get(id) ?? []), name]);
   }
+  // 1-A, 2-B, 1-C, 2-D: the number in front takes turns, and the letters run on through both.
+  const all = [...groups.values()].flat().sort((a, b) => a.n - b.n);
+  if (groups.size > 1 && all.length >= 6 && all.every((x, i) => x.letter === all[0].letter && (i === 0 || x.n === all[i - 1].n + 1)) && [...groups.values()].every((l) => l.length > 1 && l.every((x, i) => i === 0 || x.n > l[i - 1].n + 1))) {
+    groups.clear();
+    groups.set("", all);
+  }
+  // 01, 03, 05 with nothing between, in a log that would have shown it, is how the aisles are
+  // named. With paired racks the names between are the racks across, so there they stay.
+  let step: FloorNotes["step"] = null;
+  if (!paired) {
+    for (const list of groups.values()) {
+      if (list.length < 4 || Number.isNaN(list[0].n) || picks < list.length * 10) continue;
+      const by = list.slice(1).reduce((d, x) => gcd(d, x.n - list[0].n), 0);
+      const span = (list[list.length - 1].n - list[0].n) / by + 1;
+      if (by < 2 || list.length < span * 0.6) continue;
+      step ??= { by, names: list.slice(0, 3).map((x) => labels.get(x.key)!) };
+      const from = list[0].n;
+      for (const x of list) x.n = from + (x.n - from) / by;
+      stepped.set(list, { by, from });
+    }
+  }
   for (const list of groups.values()) {
+    const jump = stepped.get(list);
     const counted = !Number.isNaN(list[0].n);
     const has = new Set(list.map((x) => x.n));
     // Only call it a skip when nothing else is missing.
     let skipped: number[] = [];
-    if (counted && list[0].letter) {
+    if (counted && list[0].letter && !jump) {
       const missing: number[] = [];
       for (let n = list[0].n; n <= list[list.length - 1].n; n++) if (!has.has(n)) missing.push(n);
       const usual = FOREIGN.test(list[0].key) ? NOT_USED_RU : NOT_USED;
@@ -215,7 +279,8 @@ function aisleSpots(present: Set<string>, paired: boolean, labels: Map<string, s
       before = x.n;
     }
     const base = names.length;
-    const missingName = (n: number) => {
+    const missingName = (at: number) => {
+      const n = jump ? jump.from + (at - jump.from) * jump.by : at;
       const near = labels.get(list[0].key)!;
       if (list[0].letter) return near.slice(0, near.lastIndexOf("-") + 1) + (n <= 26 ? String.fromCharCode((FOREIGN.test(near) ? 0x410 : 65) + n - 1) : `A${String.fromCharCode(65 + n - 27)}`);
       return near.replace(/\d+$/, (d) => String(n).padStart(d.length, "0"));
@@ -229,7 +294,7 @@ function aisleSpots(present: Set<string>, paired: boolean, labels: Map<string, s
   }
   // An aisle where the log has neither rack still needs a name on the drawing.
   for (let a = 0; a < names.length; a++) names[a] ??= "";
-  return { at, names, order };
+  return { at, names, order, step };
 }
 
 /** Sets `pos` on every place: where its bay stands along the aisle, from 0. */

@@ -126,7 +126,7 @@ describe("buildPicks", () => {
       issues: [],
       timeFormat: null,
       clock: false,
-      left: { filtered: 0, returns: { count: 0, example: "" }, stray: { count: 0, example: "" }, flipped: 0 },
+      left: { filtered: 0, returns: { count: 0, example: "" }, stray: { count: 0, example: "" }, flipped: 0, copies: 0 },
     });
   });
 

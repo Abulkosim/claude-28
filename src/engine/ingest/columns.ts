@@ -1,9 +1,9 @@
 import type { ColumnGuess, ColumnMapping, Role, Table } from "../types";
-import { guessRows } from "./rows";
+import { guessRows, isFlag, keeper } from "./rows";
 import { guessLocationPattern, splitLocation } from "./location";
 import { parseQuantities } from "./quantity";
 import { clockReader, digitClock, TimeReader } from "./time";
-import { isEarly, isOther, isRowKind, locPart, matchHeader, normHeader, PART_ORDER, type LocPart } from "./words";
+import { isEarly, isOther, isPlace, isRowKind, locPart, matchHeader, normHeader, PART_ORDER, type LocPart } from "./words";
 
 const ROLES: Role[] = ["time", "date", "picker", "order", "tour", "loc", "sku", "qty"];
 
@@ -30,8 +30,10 @@ export function guessColumns(table: Table): ColumnGuess {
     // A name that means something else ("status") must not be taken for a picker because it has few values.
     const nameless = NAMELESS.test(normHeader(table.headers[col]));
     const early = isEarly(table.headers[col]);
-    const other = isOther(table.headers[col]) || isRowKind(table.headers[col]);
+    const place = isPlace(table.headers[col]);
+    const other = isOther(table.headers[col]) || isFlag(table.headers[col]) || isRowKind(table.headers[col]);
     for (const role of ROLES) {
+      if (place && role !== "loc") continue;
       let named = names[role] ?? 0;
       if (role === "time") named = Math.max(named, (names.date ?? 0) * 0.97);
       if (role === "date") named = Math.max(named, (names.time ?? 0) * 0.9);
@@ -229,6 +231,50 @@ export function tripTrouble(table: Table, mapping: ColumnMapping, col: number): 
   const busy = [...seen.values()].filter((s) => s.n > 1);
   const mixed = busy.filter((s) => s.changes > Math.max(s.people.size - 1, s.n * 0.25));
   return mixed.length > busy.length * 0.3 ? "shared" : null;
+}
+
+/**
+ * A column nobody uses whose values behave like the number of a cart: one
+ * person holds each for a stretch, with several orders on it, and takes
+ * another one after that. Null when there is none, or when nothing is left to ask.
+ */
+export function cartLike(table: Table, mapping: ColumnMapping): string | null {
+  if (mapping.tour !== null || mapping.order === null || mapping.picker === null) return null;
+  const { rows: filter, locParts = [], ...roles } = mapping;
+  const used = new Set<number | null>([...Object.values(roles), ...locParts, filter?.col ?? null]);
+  const cell = (r: string[], c: number | null) => (c === null ? "" : (r[c] ?? "").trim());
+  const kept = keeper(mapping);
+  const rows = table.rows.filter((r) => kept(r) && cell(r, mapping.picker) && cell(r, mapping.order));
+  if (rows.length < 30) return null;
+  let byTime: number[] | null = null;
+  for (const [c, h] of table.headers.entries()) {
+    const names = matchHeader(h);
+    if (used.has(c) || isRowKind(h) || isFlag(h) || isPlace(h) || locPart(h) || ["time", "date", "loc", "sku", "qty", "picker", "order"].some((r) => (names[r as Role] ?? 0) > 0.7)) continue;
+    const filled = rows.filter((r) => cell(r, c)).length;
+    const distinct = new Set(rows.map((r) => cell(r, c))).size;
+    if (filled < rows.length * 0.8 || distinct < 5 || distinct > rows.length / 4) continue;
+    byTime ??= clockOrder(rows.map((r) => cell(r, mapping.time)), rows.map((r) => cell(r, mapping.date)));
+    // A stretch is one person's rows with the same value, whatever others do meanwhile.
+    const now = new Map<string, { value: string; n: number; orders: Set<string> }>();
+    const stretches: { value: string; n: number; orders: Set<string>; who: string }[] = [];
+    for (const i of byTime) {
+      const [who, value, order] = [cell(rows[i], mapping.picker), cell(rows[i], c), cell(rows[i], mapping.order)];
+      const s = now.get(who);
+      if (s?.value === value) {
+        s.n++;
+        s.orders.add(order);
+      } else {
+        const next = { value, n: 1, orders: new Set([order]), who };
+        now.set(who, next);
+        stretches.push(next);
+      }
+    }
+    const people = new Set(stretches.map((s) => s.who)).size;
+    const several = stretches.filter((s) => s.orders.size > 1).length;
+    if (stretches.length < people * 2 || rows.length < stretches.length * 4 || several < stretches.length * 0.6) continue;
+    if (tripTrouble(table, mapping, c) === null) return h;
+  }
+  return null;
 }
 
 /** The rows in the order of their times. In the order of the file where there are none. */

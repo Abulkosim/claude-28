@@ -50,6 +50,8 @@ function fail(msg: string, code = 1): never {
 
 /** Options that stand alone. The word after them is something else. */
 const FLAGS = new Set(["json", "anyway", "odd-even", "paired", "help"]);
+/** Options that need a word after them. */
+const WITH_VALUE = new Set(["sheet", "out", "trips", "pause", "door", "bay", "pitch", "cross-every", "cart", "window", "swaps", "speed", "cost", "seed"]);
 
 function parseArgs(argv: string[]) {
   const pos: string[] = [];
@@ -57,22 +59,47 @@ function parseArgs(argv: string[]) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith("--")) {
-      const key = a.slice(2);
-      const next = argv[i + 1];
-      if (!FLAGS.has(key) && next !== undefined && !next.startsWith("--")) {
-        opt[key] = next;
-        i++;
-      } else opt[key] = true;
+      const at = a.indexOf("=");
+      const key = at < 0 ? a.slice(2) : a.slice(2, at);
+      if (FLAGS.has(key)) {
+        if (at >= 0) fail(`--${key} takes no value.`);
+        opt[key] = true;
+      } else if (!WITH_VALUE.has(key)) {
+        const near = [...FLAGS, ...WITH_VALUE].find((k) => k.startsWith(key) || key.startsWith(k));
+        fail(`There is no option --${key}.${near ? ` Did you mean --${near}?` : " See qadam help."}`);
+      } else {
+        const value = at < 0 ? argv[++i] : a.slice(at + 1);
+        if (value === undefined || value === "" || (at < 0 && value.startsWith("--"))) fail(`--${key} needs a value.`);
+        opt[key] = value;
+      }
     } else pos.push(a);
   }
   return { pos, opt };
 }
 
+/** What each number may be. `over`: the least is itself too small. */
+const RANGE: Record<string, { min: number; max: number; over?: true; whole?: true }> = {
+  bay: { min: 0, max: 50, over: true },
+  pitch: { min: 0, max: 50, over: true },
+  "cross-every": { min: 1, max: 1000, whole: true },
+  door: { min: 0, max: 9999, whole: true },
+  cart: { min: 1, max: 1000, whole: true },
+  window: { min: 0, max: 100_000 },
+  swaps: { min: 0, max: 100_000, whole: true },
+  speed: { min: 0, max: 10, over: true },
+  cost: { min: 0, max: 1e9 },
+  pause: { min: 0, max: 1440, over: true },
+  seed: { min: 0, max: 4_294_967_295, whole: true },
+};
+
 function num(opt: Record<string, string | true>, key: string, fallback: number): number {
   const v = opt[key];
   if (v === undefined) return fallback;
-  const n = Number(v);
-  if (v === true || !Number.isFinite(n)) fail(`--${key} needs a number.`);
+  const n = v === true || v.trim() === "" ? NaN : Number(v);
+  const { min, max, over, whole } = RANGE[key];
+  if (!Number.isFinite(n) || n > max || (over ? n <= min : n < min) || (whole && !Number.isInteger(n))) {
+    fail(`--${key} needs a ${whole ? "whole " : ""}number ${over ? "above" : "from"} ${min} ${over ? "and up " : ""}to ${max}, not "${v}".`);
+  }
   return n;
 }
 
@@ -81,9 +108,7 @@ const RULES: (TripRule | "auto")[] = ["auto", "trip-column", "trip-column-pauses
 function tourOptions(opt: Record<string, string | true>): TourOptions {
   const rule = opt.trips === undefined ? "auto" : RULES.find((r) => r === opt.trips);
   if (!rule) fail(`--trips needs one of: ${RULES.join(", ")}.`);
-  const pause = opt.pause === undefined ? undefined : num(opt, "pause", 0);
-  if (pause !== undefined && pause <= 0) fail("--pause needs a number of minutes above 0.");
-  return { rule, gapMin: pause };
+  return { rule, gapMin: opt.pause === undefined ? undefined : num(opt, "pause", 0) };
 }
 
 const READ_ERRORS: Record<string, string> = {
@@ -170,12 +195,17 @@ try {
     oddEvenFacing: opt["odd-even"] === true,
     pairedRacks: opt.paired === true,
     depot:
-      door === undefined || door === true
+      door === undefined
         ? "left"
         : door === "left" || door === "middle" || door === "right"
           ? door
-          : num(opt, "door", 0),
+          : Number.isNaN(Number(door))
+            ? fail(`--door needs left, middle, right or an aisle number from 0, not "${door}".`)
+            : num(opt, "door", 0),
   };
+  // Asked for here, so that a wrong number stops the run before anything is counted.
+  const speed = num(opt, "speed", 1.2);
+  const cost = opt.cost !== undefined ? num(opt, "cost", 0) : null;
   const params: AuditParams = {
     cartOrders: num(opt, "cart", DEFAULT_PARAMS.cartOrders),
     batchWindowMin: num(opt, "window", DEFAULT_PARAMS.batchWindowMin),
@@ -186,6 +216,9 @@ try {
   const prep = prepare(table, guess.mapping, pattern, floorParams, tours);
   if (tours.rule !== "auto" && !prep.trips.choices.some((c) => c.rule === tours.rule)) {
     fail(`This log can't be cut by "${tours.rule}". It can by: ${prep.trips.choices.map((c) => c.rule).join(", ")}.`);
+  }
+  if (typeof floorParams.depot === "number" && floorParams.depot >= prep.floor.layout.aisles) {
+    fail(`--door ${floorParams.depot}: the floor has ${prep.floor.layout.aisles} aisles, so the door is an aisle from 0 to ${prep.floor.layout.aisles - 1}.`);
   }
   if (prep.picks.length === 0) fail("No pick could be placed on a floor. Check the location column.", 2);
   const stops = prep.doubts.filter((d) => d.level === "stop");
@@ -243,8 +276,8 @@ try {
   } else {
     console.log(
       report(full, {
-        speed: num(opt, "speed", 1.2),
-        cost: opt.cost !== undefined ? num(opt, "cost", 0) : null,
+        speed,
+        cost,
       }),
     );
   }

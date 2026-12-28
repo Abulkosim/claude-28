@@ -1,12 +1,13 @@
 import { depotStop, distance } from "../layout";
-import type { AuditResult, ColumnMapping, Doubt, FloorBuild, LocationPattern, Pick, PicksBuild, Table, Tour, TripSummary } from "../types";
-import { tripTrouble, zoneWanders } from "./columns";
+import type { AuditResult, ColumnMapping, Doubt, FloorBuild, FloorParams, LocationPattern, Pick, PicksBuild, Table, Tour, TripSummary } from "../types";
+import { cartLike, tripTrouble, zoneWanders } from "./columns";
 import { idColumn } from "./ids";
 import { locationValues } from "./picks";
 import { rowKinds } from "./rows";
 import { splitLocation } from "./location";
 import { TimeReader } from "./time";
-import { grainOf, LONGEST, middle, type OtherReading, TOP_SPEED } from "./tours";
+import { type FloorNotes, planFloor } from "./floor";
+import { grainOf, LONGEST, middle, type OtherReading, TOP_SPEED, type TripNotes } from "./tours";
 import { locPart, matchHeader } from "./words";
 
 export interface Reading {
@@ -21,6 +22,9 @@ export interface Reading {
   tours: Tour[];
   trips: TripSummary;
   other: OtherReading | null;
+  notes: TripNotes;
+  floorNotes: FloorNotes;
+  params: FloorParams;
 }
 
 /** Everything about a reading that a person should look at. Those that stop come first, and each kind comes once. */
@@ -38,9 +42,11 @@ export function resultDoubts(result: AuditResult): Doubt[] {
 
 function timeDoubts({ table, mapping, built }: Reading): Doubt[] {
   if (mapping.time === null && mapping.date === null) return [{ kind: "no-time", level: "stop" }];
+  const out = dateStyles(table, mapping);
   const stray = built.left?.stray;
-  if (stray?.count) return [{ kind: "stray-dates", level: "warn", n: stray.count, example: stray.example }, ...dateStyles(table, mapping)];
-  return dateStyles(table, mapping);
+  if (stray?.count) out.unshift({ kind: "stray-dates", level: "warn", n: stray.count, example: stray.example });
+  if (built.undatedDays) out.push({ kind: "no-dates", level: "warn", n: built.undatedDays });
+  return out;
 }
 
 function dateStyles(table: Table, mapping: ColumnMapping): Doubt[] {
@@ -52,7 +58,7 @@ function dateStyles(table: Table, mapping: ColumnMapping): Doubt[] {
   return [];
 }
 
-function tripDoubts({ table, mapping, picks, tours, trips, other }: Reading): Doubt[] {
+function tripDoubts({ table, mapping, picks, tours, trips, other, notes }: Reading): Doubt[] {
   const out: Doubt[] = [];
   if (!picks.length) return out;
   if (mapping.picker === null && mapping.order === null && mapping.tour === null) out.push({ kind: "no-trip-column", level: "stop" });
@@ -69,9 +75,14 @@ function tripDoubts({ table, mapping, picks, tours, trips, other }: Reading): Do
   if (tours.length >= 20 && single > tours.length * 0.9) out.push({ kind: "one-pick-trips", level: "warn", n: single, m: tours.length });
 
   // In turns, an order comes back. One after another, each comes once.
-  const turns = tours.filter((t) => t.orders.length > 1 && !picks[t.picks[0]].tour && t.picks.filter((p, i) => i > 0 && picks[p].order !== picks[t.picks[i - 1]].order).length >= t.orders.length).length;
+  const turns = tours.filter((t) => t.orders.length > 1 && t.picks.every((p) => !picks[p].tour) && t.picks.filter((p, i) => i > 0 && picks[p].order !== picks[t.picks[i - 1]].order).length >= t.orders.length).length;
   if (turns) out.push({ kind: "orders-merged", level: "warn", n: turns });
-  if (other) out.push({ kind: "two-readings", level: "warn", n: tours.length, m: other.trips, values: [trips.rule, other.rule], ...(mapping.tour === null ? {} : { example: table.headers[mapping.tour] }) });
+  const column = mapping.tour === null ? {} : { example: table.headers[mapping.tour] };
+  if (notes.inTurns) out.push({ kind: "trips-merged", level: "warn", n: notes.inTurns, m: tours.filter((t) => new Set(t.picks.map((p) => picks[p].tour).filter(Boolean)).size > 1).length, ...column });
+  if (notes.relayed) out.push({ kind: "trips-handed-over", level: "warn", n: notes.relayed, ...column });
+  if (notes.sharedNames) out.push({ kind: "shared-names", level: "warn", n: notes.sharedNames, m: new Set(picks.map((p) => p.picker)).size });
+  if (notes.blank.placed + notes.blank.left > 2) out.push({ kind: "blank-trips", level: "warn", n: notes.blank.placed, m: notes.blank.left, example: table.headers[mapping.tour ?? mapping.order ?? -1] });
+  if (other) out.push({ kind: "two-readings", level: "warn", n: tours.length, m: other.trips, values: [trips.rule, other.rule], ...column });
 
   if (mapping.tour === null) {
     const { rows: _, locParts = [], ...roles } = mapping;
@@ -85,6 +96,8 @@ function tripDoubts({ table, mapping, picks, tours, trips, other }: Reading): Do
       out.push({ kind: "trip-column-ignored", level: "warn", example: h, reason });
       break;
     }
+    const cart = out.some((d) => d.kind === "trip-column-ignored") ? null : cartLike(table, mapping);
+    if (cart !== null) out.push({ kind: "unused-cart", level: "warn", example: cart });
   }
   return out;
 }
@@ -121,6 +134,7 @@ function walkDoubts({ mapping, built, picks, floor, tours }: Reading): Doubt[] {
     ms += t;
     legs++;
   };
+  const steps: { ms: number; walk: number }[] = [];
   const last = new Map<string, number>();
   for (const t of tours) {
     // Without a name, the trip before may be someone else's.
@@ -132,6 +146,7 @@ function walkDoubts({ mapping, built, picks, floor, tours }: Reading): Doubt[] {
       leg(from, to, walk);
       if (walk === 0) continue;
       moves++;
+      if (picks[to].t - picks[from].t < PAUSE) steps.push({ ms: picks[to].t - picks[from].t, walk });
       const need = (walk / RUN) * 1000;
       const gap = picks[to].t - picks[from].t + grain;
       if (gap < need) fast++;
@@ -140,24 +155,73 @@ function walkDoubts({ mapping, built, picks, floor, tours }: Reading): Doubt[] {
     last.set(t.picker, t.picks[t.picks.length - 1]);
   }
 
+  const out: Doubt[] = [];
+  if (grain === 60_000) {
+    // Picks of one person that share a minute with the pick before them.
+    const shared = tours.reduce((n, t) => n + t.picks.filter((p, i) => i > 0 && picks[p].t === picks[t.picks[i - 1]].t).length, 0);
+    if (shared > picks.length * 0.05) out.push({ kind: "minute-times", level: "warn", n: shared, m: picks.length });
+  }
   const speed = metres / (ms / 1000);
   const tooFar = legs >= 30 && ms >= 10 * 60_000 && speed > 1.4;
   if (tooFar && atOnce <= fast / 2) {
     const round = (x: number) => (x < 10 ? Math.round(x * 10) / 10 : Math.round(x));
-    return [{ kind: "too-far-for-the-clock", level: speed > TOP_SPEED ? "stop" : "warn", n: round(metres / 1000), m: round(ms / 3_600_000) }];
+    out.unshift({ kind: "too-far-for-the-clock", level: speed > TOP_SPEED ? "stop" : "warn", n: round(metres / 1000), m: round(ms / 3_600_000) });
+  } else if (moves >= 20 && fast > moves * 0.1) out.unshift({ kind: "scanned-later", level: fast > moves * 0.4 ? "stop" : "warn", n: fast, m: moves });
+  else if (evenly(steps)) out.unshift({ kind: "even-scans", level: "stop" });
+  return out;
+}
+
+/** How closely two lists go together, -1..1. By rank, so one long break doesn't decide. */
+function related(xs: number[], ys: number[]): number {
+  const rank = (v: number[]) => {
+    const order = v.map((_, i) => i).sort((a, b) => v[a] - v[b]);
+    const r = new Array<number>(v.length);
+    for (let i = 0; i < order.length; ) {
+      let j = i;
+      while (j < order.length && v[order[j]] === v[order[i]]) j++;
+      for (let k = i; k < j; k++) r[order[k]] = (i + j - 1) / 2;
+      i = j;
+    }
+    return r;
+  };
+  const [a, b] = [rank(xs), rank(ys)];
+  const mean = (xs.length - 1) / 2;
+  let ab = 0;
+  let aa = 0;
+  let bb = 0;
+  for (let i = 0; i < a.length; i++) {
+    ab += (a[i] - mean) * (b[i] - mean);
+    aa += (a[i] - mean) ** 2;
+    bb += (b[i] - mean) ** 2;
   }
-  if (moves < 20 || fast <= moves * 0.1) return [];
-  return [{ kind: "scanned-later", level: fast > moves * 0.4 ? "stop" : "warn", n: fast, m: moves }];
+  return aa && bb ? ab / Math.sqrt(aa * bb) : 0;
+}
+
+/**
+ * True when the time between scans has nothing to do with the way between the
+ * places. At the shelf a longer way takes longer, and the times differ at
+ * least as much as the ways do. Slow, uneven handling can hide the first, but
+ * then the times differ by more, and not by less.
+ */
+function evenly(steps: { ms: number; walk: number }[]): boolean {
+  if (steps.length < 50) return false;
+  const spread = (xs: number[]) => {
+    const s = [...xs].sort((a, b) => a - b);
+    return s[Math.floor(s.length * 0.75)] - s[Math.floor(s.length * 0.25)];
+  };
+  const ways = steps.map((s) => (s.walk / 1.3) * 1000);
+  const times = steps.map((s) => s.ms);
+  return spread(times) < spread(ways) * 0.5 && related(ways, times) < 0.15;
 }
 
 const DATE_LIKE = /^(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[-./]\d{1,2}[-./](?:19|20)\d{2}|\d{1,2}[-. ]\p{L}{3}(?:[-. ]\d{2,4})?)(?:[ T]\d{1,2}:\d{2}.*)?$/u;
 
-function floorDoubts({ table, mapping, pattern, built, picks, floor }: Reading): Doubt[] {
+function floorDoubts({ table, mapping, pattern, built, picks, floor, tours, params }: Reading): Doubt[] {
   const out: Doubt[] = [];
   const all = locationValues(table, mapping).filter(Boolean);
   if (!picks.length) return [{ kind: "nothing-placed", level: "stop", n: table.meta.totalRows }];
   const left = built.left;
-  const total = table.meta.totalRows - (left ? left.filtered + left.returns.count + left.stray.count : 0);
+  const total = table.meta.totalRows - (left ? left.filtered + left.returns.count + left.stray.count + left.copies : 0);
   const lost = total - picks.length;
   if (lost > total * 0.05 && lost > 2) out.push({ kind: "many-left-out", level: lost > total / 2 ? "stop" : "warn", n: lost, m: total, example: floor.unknown[0]?.code });
 
@@ -188,8 +252,39 @@ function floorDoubts({ table, mapping, pattern, built, picks, floor }: Reading):
   const floors = floorsIn(pattern, Object.keys(floor.stops));
   if (floors) out.push({ kind: "several-floors", level: "warn", n: floors.length, values: floors });
 
-  if (swapped(pattern, Object.keys(floor.stops), aisles, floor.bays)) out.push({ kind: "short-aisles", level: "warn", n: aisles, m: floor.bays });
+  const likely = built.clock === false ? null : clockSaysSwapped(pattern, picks, tours, floor, params);
+  if (likely ?? swapped(pattern, Object.keys(floor.stops), aisles, floor.bays)) out.push({ kind: "short-aisles", level: "warn", n: aisles, m: floor.bays });
   return out;
+}
+
+/**
+ * Whether the aisle and the bay changed places, by the clock: a longer way
+ * takes longer, so the reading whose distances follow the times better is the
+ * right one. Null when the times don't favour either.
+ */
+function clockSaysSwapped(pattern: LocationPattern, picks: Pick[], tours: Tour[], floor: FloorBuild, params: FloorParams): boolean | null {
+  const [aisle, bay] = [pattern.roles.indexOf("aisle"), pattern.roles.indexOf("bay")];
+  if (aisle < 0 || bay < 0 || picks.length < 60) return null;
+  const roles = pattern.roles.map((r, i) => (i === aisle ? "bay" : i === bay ? "aisle" : r));
+  // The start of a long log says enough.
+  const other = planFloor(picks.length > 40_000 ? picks.slice(0, 40_000) : picks, { ...pattern, roles }, params).floor;
+  const times: number[] = [];
+  const here: number[] = [];
+  const there: number[] = [];
+  for (const t of tours) {
+    for (let i = 1; i < t.picks.length && times.length < 20_000; i++) {
+      const [a, b] = [picks[t.picks[i - 1]], picks[t.picks[i]]];
+      const gap = b.t - a.t;
+      if (a.loc === b.loc || gap <= 0 || gap > PAUSE / 3 || !other.stops[a.loc] || !other.stops[b.loc]) continue;
+      times.push(gap);
+      here.push(distance(floor.layout, floor.stops[a.loc], floor.stops[b.loc]));
+      there.push(distance(other.layout, other.stops[a.loc], other.stops[b.loc]));
+    }
+  }
+  if (times.length < 50) return null;
+  const [as, turned] = [related(here, times), related(there, times)];
+  if (Math.max(as, turned) < 0.3 || Math.abs(as - turned) < 0.05) return null;
+  return turned > as;
 }
 
 /** True when the bay seems to stand before the aisle: letters where the bay is, or many very short aisles. */
@@ -252,13 +347,19 @@ function floorsIn(pattern: LocationPattern, codes: string[]): string[] | null {
   return all.size > 1 && shared > all.size / 2 ? fronts : null;
 }
 
-function rowDoubts({ table, mapping, built }: Reading): Doubt[] {
+function rowDoubts({ table, mapping, built, floorNotes }: Reading): Doubt[] {
   const out: Doubt[] = [];
   const filled = (["picker", "order", "tour"] as const)
     .map((role) => ({ n: idColumn(table, mapping, role)?.filled ?? 0, name: table.headers[mapping[role] ?? -1] }))
     .filter((f) => f.n > 0);
   if (filled.length) out.push({ kind: "filled-down", level: "warn", n: Math.max(...filled.map((f) => f.n)), example: filled.map((f) => f.name).join(", ") });
 
+  if (floorNotes.step) out.push({ kind: "aisle-steps", level: "warn", n: floorNotes.step.by, values: floorNotes.step.names });
+  if (floorNotes.sides) out.push({ kind: "aisle-sides", level: "warn", n: floorNotes.sides.aisles, values: floorNotes.sides.names });
+  const copies = built.left?.copies ?? 0;
+  if (copies) out.push({ kind: "repeated-rows", level: "warn", n: copies, m: table.meta.totalRows });
+  const odd = built.issues.find((i) => i.kind === "bad-quantity");
+  if (odd && odd.count > 5) out.push({ kind: "bad-quantities", level: "warn", n: odd.count, example: odd.example });
   const { filtered = 0, returns, flipped = 0 } = built.left ?? {};
   const rows = table.meta.totalRows;
   if (returns?.count) out.push({ kind: "returns", level: "warn", n: returns.count, example: returns.example });
@@ -279,8 +380,8 @@ function sheetDoubts({ meta }: Table): Doubt[] {
   const out: Doubt[] = [];
   const names = read.map((s) => s.name).join(", ");
   if (read.length > 1) out.push({ kind: "sheets-joined", level: "warn", n: read.length, example: names });
-  const others = sheets.filter((s) => s.log && !s.read && !s.hidden).length;
-  if (others) out.push({ kind: "other-sheets", level: "warn", n: others, example: names });
+  const others = sheets.filter((s) => s.log && !s.read && !s.hidden).map((s) => s.name);
+  if (others.length) out.push({ kind: "other-sheets", level: "warn", n: others.length, example: names, values: others });
   else if (read[0] !== sheets.find((s) => !s.hidden && s.rows > 0)) out.push({ kind: "not-first-sheet", level: "warn", example: read[0].name });
   return out;
 }

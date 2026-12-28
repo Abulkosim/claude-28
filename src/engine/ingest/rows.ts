@@ -9,7 +9,7 @@ const PICK = has(
 const PICK_CJK = /拣货|拣选|已拣|ピッキング/;
 // "Replenishment pick", "Pick cancelled": these win over the word "pick".
 const NOT = has(
-  "not|no|un\\p{L}*|cancel\\p{L}*|void\\p{L}*|revers\\p{L}*|return\\p{L}*|open|new|pending|planned|released|waiting|failed|replen\\p{L}*|put|putaway|count\\p{L}*|inventor\\p{L}*|receiv\\p{L}*|receipt|move|moved|не|отмен\\p{L}*|возврат\\p{L}*|пополнени\\p{L}*|размещени\\p{L}*|новый|ожидает|bekor|qaytarish|storniert|annule|cancelado|anulowan\\p{L}*",
+  "not|no|un\\p{L}*|cancel\\p{L}*|void\\p{L}*|revers\\p{L}*|return\\p{L}*|open|new|pending|planned|released|waiting|failed|replen\\p{L}*|put|putaway|load|loading|loadings|packing|transfer|transfers|count\\p{L}*|inventor\\p{L}*|receiv\\p{L}*|receipt|move|moved|не|отмен\\p{L}*|возврат\\p{L}*|пополнени\\p{L}*|размещени\\p{L}*|новый|ожидает|bekor|qaytarish|storniert|annule|cancelado|anulowan\\p{L}*",
 );
 const NOT_CJK = /取消|未|退|补货|上架|盘点/;
 /** What becomes of a line after it was picked. Only a status says this. */
@@ -17,6 +17,25 @@ const DONE = has(
   "done|complete|completed|confirmed|finished|closed|packed|shipped|staged|loaded|short|выполнен\\p{L}*|завершен\\p{L}*|подтвержден\\p{L}*|упакован\\p{L}*|отгружен\\p{L}*|готово|закрыт\\p{L}*|bajarildi|tugadi|yakunlandi|erledigt|abgeschlossen|termine|terminado|completado|zakonczon\\p{L}*",
 );
 const DONE_CJK = /完成|已发货|已打包/;
+
+/** Columns that only say yes or no: this line was cancelled. Blank and "no" are picks. */
+const FLAG = has(
+  "cancell?ed|is cancell?ed|cancel|cancel flag|cancelled flag|void|voided|is void|is voided|void flag|deleted|is deleted|delete flag|deletion|reversed|is reversed|reversal|rejected|not picked|storno|storniert|geloscht|отменен\\p{L}*|отмена|удален\\p{L}*|пометка удаления|сторно|аннулирован\\p{L}*|bekor|bekor qilingan|bekor qilindi|ochirilgan|бекор|бекор қилинган|ўчирилган|annule|annulee|supprime|anulado|cancelado|eliminado|iptal|iptal edildi|silindi|anulowan\\p{L}*|usuniet\\p{L}*|annullato|geannuleerd|скасован\\p{L}*|жойылған",
+);
+const FLAG_CJK = /^(?:是否)?(?:已)?(?:取消|作废|删除|冲销)|キャンセル|取消|削除/;
+/** True for "cancelled", "is_void" and the like. */
+export const isFlag = (header: string): boolean => FLAG.test(normHeader(header)) || FLAG_CJK.test(normHeader(header));
+const YES = /^(?:y|yes|1|true|t|x|✓|\+|on|да|д|истина|ha|xa|ҳа|ja|j|oui|o|si|s|sim|tak|evet|e|vero|verdadero|vrai|wahr|так|иә|是|已取消)$/u;
+const NO = /^(?:|n|no|0|false|f|off|нет|н|ложь|yoq|йўқ|nein|non|nao|nie|hayir|h|falso|faux|falsch|ні|жоқ|否)$/u;
+/** A cell that says by itself that the line is off, in a column of remarks. */
+const OFF = has(
+  "cancell?ed|canceled|voided|void|reversed|deleted|not picked|storniert|storno|отменен\\p{L}*|отмена|удален\\p{L}*|аннулирован\\p{L}*|сторно|bekor|бекор|annule|anulado|cancelado|iptal|anulowan\\p{L}*|annullato|скасован\\p{L}*",
+);
+const OFF_CJK = /取消|作废|キャンセル/;
+const isOff = (value: string) => {
+  const v = normHeader(value);
+  return v.split(" ").length <= 4 && (OFF.test(v) || OFF_CJK.test(v));
+};
 
 type Sense = "pick" | "done" | "not" | null;
 function senseOf(value: string): Sense {
@@ -37,7 +56,8 @@ export function rowKinds(table: Table, mapping: ColumnMapping): RowKinds[] {
   const out: RowKinds[] = [];
   table.headers.forEach((header, col) => {
     if (used.has(col)) return;
-    const known = isRowKind(header);
+    const flag = isFlag(header);
+    const known = !flag && isRowKind(header);
     const counts = new Map<string, number>();
     for (const r of table.rows) {
       if (!known && counts.size > 12) return;
@@ -45,6 +65,16 @@ export function rowKinds(table: Table, mapping: ColumnMapping): RowKinds[] {
       const v = (r[col] ?? "").trim();
       counts.set(v, (counts.get(v) ?? 0) + 1);
     }
+    const answers = [...counts.keys()].map(normAnswer);
+    const total = [...counts.values()].reduce((n, c) => n + c, 0);
+    const share = (is: (v: string) => boolean) => [...counts].reduce((n, [v, c]) => n + (is(v) ? c : 0), 0) / total;
+    const listed = (pick: (v: string) => boolean) => out.push({ col, header, values: [...counts].map(([value, count]) => ({ value, count, pick: pick(value) })).sort((a, b) => b.count - a.count) });
+    // More than half cancelled is no cancel flag, whatever it is called.
+    if (flag && counts.size === 2 && answers.every((v) => YES.test(v) || NO.test(v)) && answers.some((v) => YES.test(v)) && answers.some((v) => NO.test(v))) {
+      const yes = (v: string) => !NO.test(normAnswer(v));
+      return void (share(yes) < 0.5 && listed((v) => !yes(v)));
+    }
+    if (!known && counts.size > 1 && counts.size <= 12 && share(isOff) > 0 && share(isOff) < 0.5 && counts.has("")) return void listed((v) => !isOff(v));
     if ([...counts.keys()].filter(Boolean).length < 2 || counts.size > 25) return;
     const senses = new Map([...counts.keys()].map((v) => [v, senseOf(v)]));
     const all = [...senses.values()];
@@ -61,6 +91,8 @@ export function rowKinds(table: Table, mapping: ColumnMapping): RowKinds[] {
   });
   return out;
 }
+
+const normAnswer = (v: string) => (/^[\d✓+]$/.test(v.trim()) ? v.trim() : normHeader(v));
 
 /** The rows to keep, or null when nothing says that some rows are not picks. */
 export function guessRows(table: Table, mapping: ColumnMapping): RowFilter | null {

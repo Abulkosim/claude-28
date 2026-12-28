@@ -279,8 +279,8 @@ describe("times that are not from the shelf", () => {
     expect(open(csv(but({ Time: burst }), lines)).doubts).toMatchObject([{ kind: "scanned-later", level: "stop" }]);
   });
 
-  it("times to the minute are fine", () => {
-    expect(open(csv(but({ Time: (r) => iso(r.t).slice(0, 16) }), walk())).kinds).toEqual([]);
+  it("times to the minute are fine, and it says that they are to the minute", () => {
+    expect(open(csv(but({ Time: (r) => iso(r.t).slice(0, 16) }), walk())).kinds).toEqual(["minute-times"]);
   });
 });
 

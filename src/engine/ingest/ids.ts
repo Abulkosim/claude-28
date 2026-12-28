@@ -9,6 +9,9 @@ export interface IdColumn {
   filled: number;
 }
 
+/** What systems write where there is nothing. */
+const NONE = /^(?:-+|–|—|n\/?a|#n\/a|null|\(null\)|none|nil|нет|yo'?q|无|\.|\?)$/iu;
+
 /**
  * Orders, pickers and trips as written on every row. Two habits of exports
  * are undone here:
@@ -18,12 +21,16 @@ export interface IdColumn {
 export function idColumn(table: Table, mapping: ColumnMapping, role: IdRole): IdColumn | null {
   const col = mapping[role];
   if (col === null) return null;
-  const values = table.rows.map((r) => (r[col] ?? "").trim());
+  const values = table.rows.map((r) => {
+    const v = (r[col] ?? "").trim();
+    return NONE.test(v) || (role !== "picker" && /^0+$/.test(v)) ? "" : v;
+  });
   // A row without a location is no pick, but it may be the line that names the order.
   const place = mapping.locParts ?? (mapping.loc === null ? [] : [mapping.loc]);
   const kept = keeper(mapping);
   const used = table.rows.map((r, i) => kept(r) && (values[i] !== "" || place.some((c) => (r[c] ?? "").trim() !== "")));
-  const starts = groupedStarts(values, used) || (role !== "order" && followsOrder(table, mapping, values, used));
+  const people = role === "picker" || mapping.picker === null ? null : table.rows.map((r) => (r[mapping.picker!] ?? "").trim());
+  const starts = (groupedStarts(values, used) && !(people && fillsOthers(values, used, people))) || (role !== "order" && followsOrder(table, mapping, values, used));
   const filled = starts ? fillDown(values, used) : 0;
   return { values: role === "order" ? withoutLines(values) : values, filled };
 }
@@ -73,6 +80,21 @@ function followsOrder(table: Table, mapping: ColumnMapping, values: string[], us
     if (values[i] === "") same++;
   }
   return same >= blank * 0.98 && values[used.indexOf(true)] !== "";
+}
+
+/** True when the value above a blank cell is often another person's. Then the cell is only missing. */
+function fillsOthers(values: string[], used: boolean[], people: string[]): boolean {
+  let last = -1;
+  let blank = 0;
+  let others = 0;
+  for (let i = 0; i < values.length; i++) {
+    if (values[i] !== "") last = i;
+    else if (used[i] && last >= 0 && people[i]) {
+      blank++;
+      if (people[last] && people[last] !== people[i]) others++;
+    }
+  }
+  return others > blank * 0.1;
 }
 
 function fillDown(values: string[], used: boolean[]): number {

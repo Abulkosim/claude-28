@@ -26,6 +26,9 @@ export function hours(m: number, speed: number): string {
   return h > 0 ? `${h} h ${String(min % 60).padStart(2, "0")} min` : `${min} min`;
 }
 
+/** Three figures at most, since it stands after "about". The page rounds the same way. */
+const money = (exact: number): string => (exact < 1 ? (Math.round(exact * 100) / 100).toFixed(2) : String(Math.round(Number(exact.toPrecision(3)))));
+
 function pct(part: number, whole: number): string {
   return whole > 0 ? `${((part / whole) * 100).toFixed(1)}%` : "0%";
 }
@@ -89,7 +92,7 @@ export function doubtLine({ kind, n, m, example, values = [], reason, level }: D
     case "mixed-rows":
       return `The column ${example} has ${int(n)} different values. Every row was counted as a pick.`;
     case "other-sheets":
-      return n === 1 ? `Another sheet in the workbook looks like a log too. This is ${example}.` : `${int(n)} other sheets in the workbook look like logs too. This is ${example}.`;
+      return `Read: ${example}. Left out, though ${n === 1 ? "it looks like a log" : "they look like logs"} too: ${values.join(", ")}.`;
     case "sheets-joined":
       return `${int(n)} sheets with the same columns were read as one log: ${example}.`;
     case "not-first-sheet":
@@ -126,6 +129,33 @@ export function doubtLine({ kind, n, m, example, values = [], reason, level }: D
       return `The same locations come up under several values of the column ${example}. If they are different shelves, that column belongs to the location.`;
     case "no-header":
       return "The file has no column names, so the columns were guessed from what is in them.";
+    case "trips-merged":
+      return `${int(n)} values of ${example ?? "the trip column"} are picked in turns by one person, so they were counted as ${int(m)} walk${m === 1 ? "" : "s"}.`;
+    case "trips-handed-over":
+      return `${int(n)} numbers in ${example ?? "the trip column"} go from one person to the next without a stop. Each was counted as one walk.`;
+    case "blank-trips": {
+      const placed = n ? `${int(n)} rows have nothing in ${example}. They were put with the trip their picker was on.` : "";
+      if (!m) return placed;
+      return n ? `${placed} ${int(m)} more had no trip near them and were counted apart.` : `${int(m)} rows have nothing in ${example} and no trip near them. They were counted apart.`;
+    }
+    case "shared-names":
+      return `${int(n)} of ${int(m)} names have work in two places at once, so several people seem to share them. Each order or trip number was counted on its own.`;
+    case "unused-cart":
+      return `The column ${example} looks like a cart or trip number but was not used. If it is one, choose it as the trip column.`;
+    case "minute-times":
+      return "Times are to the minute. Inside a minute the order of the file was taken as the order of the walk, so the waste is less certain.";
+    case "even-scans":
+      return "The time between two scans doesn't grow with the way between them. The picks were probably confirmed later, away from the shelf, so the order of the scans may not be the order of the walk.";
+    case "no-dates":
+      return `The times have no date and the clock goes back. The log was read as ${int(n)} days.`;
+    case "repeated-rows":
+      return `${int(n)} of ${int(m)} rows are in the file twice. Each was counted once.`;
+    case "bad-quantities":
+      return `${int(n)} quantities can't be read, such as ${example}. Each was counted as 1.`;
+    case "aisle-steps":
+      return `Aisles are named ${values.join(", ")} and so on, with nothing between. They were laid side by side.`;
+    case "aisle-sides":
+      return `Names such as ${values.join(" and ")} were read as the two sides of one aisle. That gives ${int(n)} aisles.`;
     case "high-waste":
       return `${n}% of the walk comes out as wasted. That is unusually high. Check the reading.`;
   }
@@ -152,6 +182,7 @@ export function skippedLine(total: number, picks: number, issues: Issue[], doubt
   add(told("rows-filtered"), "that are not picks");
   add(told("returns"), "returned");
   add(told("stray-dates"), "dated far from the rest");
+  add(told("repeated-rows"), "in the file twice");
   add(rest, "cut short");
   return `Skipped ${int(skipped)} of ${int(total)} rows: ${parts.join(", ")}.`;
 }
@@ -180,8 +211,10 @@ export function report(full: Full, opts: { speed: number; cost: number | null })
     out.push(`It was already walked close to the shortest way: ${pct(waste, m.best)} over.`);
   } else {
     out.push(`${km(waste)} of it was for nothing (${pct(waste, m.walked)}).`);
-    let line = `That is ${hours(waste, opts.speed)} of walking at ${opts.speed} m/s`;
-    if (opts.cost !== null) line += `, about ${((waste / opts.speed / 3600) * opts.cost).toFixed(0)} at ${opts.cost} an hour`;
+    // From the distance as printed, so that a reader who checks the sum gets the same.
+    const shown = m.walked < 2000 ? Math.round(waste) : Math.round(waste / 100) * 100;
+    let line = `That is ${hours(shown, opts.speed)} of walking at ${opts.speed} m/s`;
+    if (opts.cost !== null) line += `, about ${money((shown / opts.speed / 3600) * opts.cost)} at ${opts.cost} an hour`;
     out.push(line + ".");
   }
   out.push("");
@@ -234,7 +267,7 @@ export function report(full: Full, opts: { speed: number; cost: number | null })
   const { rule } = full.reading.trips;
   if (rule === "orders" || rule === "orders-chained") out.push(`  ${full.reading.columns.tour ? "Each" : "No trip column: each"} order is taken to start and end at the door. If pickers put more orders on a cart than we could see, the walk above is too long.`);
   else if (rule === "pauses") out.push("  No trip or order number: a trip is taken to start and end at the door, with a pause between two trips.");
-  else out.push("  If the trips and the floor above are right, the real walk was at least this long.");
+  else out.push("  If the trips and the floor above are right, and each pick was scanned at the shelf, the real walk was at least this long.");
   out.push(
     r.exactShare === 1
       ? "  Best order: proven shortest for every trip."

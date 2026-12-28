@@ -191,7 +191,7 @@ describe("4. a slow picker is still on the same order", () => {
 });
 
 describe("5. orders picked in turns", () => {
-  const turns = SHIFT.slice(0, 200).map((r, i) => ({ ...r, t: new Date(+SHIFT[0].t + i * 30_000 + Math.floor(i / 20) * 180_000), who: WHO[i % 2], order: 500 + (Math.floor(i / 20) * 2 + (Math.floor(i / 2) % 2)) * 2 + (i % 2) }));
+  const turns = SHIFT.slice(0, 200).map((r, i) => ({ ...r, t: new Date(+SHIFT[0].t + i * 30_000 + ((i * 7) % 25) * 1000 + Math.floor(i / 20) * 180_000), who: WHO[i % 2], order: 500 + (Math.floor(i / 20) * 2 + (Math.floor(i / 2) % 2)) * 2 + (i % 2) }));
 
   it("one picker's A, B, A, B is one walk, and it says so", () => {
     const got = open(csv(STD, turns));

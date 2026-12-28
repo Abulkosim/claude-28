@@ -17,9 +17,10 @@ import { readXlsx, type Sheet } from "./xlsx";
  * A workbook gives the sheet that looks most like a pick log. Sheets with the
  * same columns (one per day) are read as one table, in the order of the
  * workbook; rows after the first sheet then have running numbers.
- * `options.sheet` reads that sheet alone.
+ * `options.sheet` reads that sheet alone, or those sheets when it is a list. Sheets in a list whose
+ * columns differ from the first one of them are left out.
  */
-export function readTable(bytes: Uint8Array, fileName: string, options: { sheet?: string } = {}): Table {
+export function readTable(bytes: Uint8Array, fileName: string, options: { sheet?: string | string[] } = {}): Table {
   if (bytes.length === 0) throw new ReadError("empty");
   const starts = (...sig: number[]) => sig.every((b, i) => bytes[i] === b);
   if (starts(0x50, 0x4b, 0x03, 0x04) || starts(0x50, 0x4b, 0x05, 0x06)) {
@@ -46,7 +47,11 @@ export function readTable(bytes: Uint8Array, fileName: string, options: { sheet?
   return toTable(records, { format: delimiter === "\t" ? "tsv" : "csv", delimiter, encoding });
 }
 
-function fromSheets(sheets: Sheet[], wanted?: string): Table {
+/** "Putaway", "Summary", "Сводная": sheets that say themselves that they are not picks. */
+const NOT_PICKS =
+  /(?:^| )(?:put ?aways?|receiving|receipts?|inbound|replen\p{L}*|returns?|cancelled|summary|totals?|pivot|overview|report|counts?|stock|inventory|размещени\p{L}*|при[её]мка|поступлени\p{L}*|пополнени\p{L}*|возврат\p{L}*|сводная|сводка|свод|итоги?|остатки|инвентаризаци\p{L}*|joylash\p{L}*|qabul|qaytarish|jami|xulosa|жами|einlagerung|wareneingang|nachschub|retouren|zusammenfassung|ubersicht|resumen|recepcion|ubicado|devoluciones|resume|reception|rangement|retours|ozet|kabul|iade|podsumowanie|przyjecia|zwroty|riepilogo|resumo)(?: |$)|上架|收货|补货|退货|汇总|总结|盘点|入库|入荷|集計/u;
+
+function fromSheets(sheets: Sheet[], wanted?: string | string[]): Table {
   const read = sheets.map((s) => {
     try {
       const table = toTable(s.records, { format: "xlsx", sheet: s.name });
@@ -61,16 +66,22 @@ function fromSheets(sheets: Sheet[], wanted?: string): Table {
   });
   type Read = (typeof read)[number];
   const size = (s: Read) => s.table?.meta.totalRows ?? 0;
-  let chosen = read.filter((s) => s.name === wanted).slice(0, 1);
+  const names = typeof wanted === "string" ? [wanted] : (wanted ?? []);
+  const key = (s: Read) => s.table!.headers.map(normHeader).sort().join("|");
+  let chosen = read.filter((s) => names.includes(s.name)).slice(0, names.length);
+  const lead = chosen.reduce((a: Read | undefined, b) => (!a?.table || (b.table && b.grade > a.grade) ? b : a), undefined);
+  if (chosen.length > 1) chosen = chosen.filter((s) => s === lead || (s.table && lead?.table && key(s) === key(lead)));
   if (!chosen.length) {
     // A hidden sheet is read only when no visible one has a location in it.
     const shown = read.filter((s) => !s.hidden);
-    const pool = shown.some((s) => s.grade > 0) || !read.some((s) => s.grade > 0) ? shown : read;
+    const all = shown.some((s) => s.grade > 0) || !read.some((s) => s.grade > 0) ? shown : read;
+    // A sheet called "Putaway" is read only when there is no other log.
+    const named = all.filter((s) => !NOT_PICKS.test(normHeader(s.name)));
+    const pool = Math.max(...all.map((s) => s.grade)) === Math.max(-1, ...named.map((s) => s.grade)) ? named : all;
     const top = Math.max(...pool.map((s) => s.grade));
     const best = pool.filter((s) => s.grade === top).reduce((a, b) => (size(b) > size(a) ? b : a));
     chosen = [best];
     if (top === 2) {
-      const key = (s: Read) => s.table!.headers.map(normHeader).sort().join("|");
       const seen = new Set<string>();
       chosen = pool.filter((s) => {
         if (s.grade !== 2 || key(s) !== key(best)) return false;

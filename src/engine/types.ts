@@ -419,11 +419,15 @@ export interface PicksBuild {
     /** Rows that `mapping.rows` leaves out. */
     filtered: number;
     returns: { count: number; example: string };
-    /** Dated a month or more away from everything else. */
+    /** On days that stand apart from the rest and hold next to nothing. */
     stray: { count: number; example: string };
     /** Quantities below zero that were counted, because most of them are. */
     flipped: number;
+    /** Rows that are in the file a second time. */
+    copies: number;
   };
+  /** Days in a log with clock times and no dates, when the clock going back shows them. */
+  undatedDays?: number;
 }
 
 /**
@@ -557,6 +561,36 @@ export type DoubtKind =
   | "mixed-dates"
   /** warn. "{n} rows have a negative quantity, such as {example}. They are returns, so they were left out." */
   | "returns"
+  /**
+   * warn. "{n} values of the column {example} are picked in turns by one person, so they were counted as {m} walks."
+   * They are lists or boxes on one cart.
+   */
+  | "trips-merged"
+  /** warn. "{n} numbers in the column {example} go from one person to the next without a stop. Each was counted as one walk." */
+  | "trips-handed-over"
+  /**
+   * warn. "{n} rows have nothing in the column {example}. They were put with the trip their picker was on." When m > 0:
+   * "{m} more had no trip near them and were counted apart."
+   */
+  | "blank-trips"
+  /** warn. "{n} of {m} names have work in two places at once, so several people seem to share them. Each order or trip number was counted on its own." */
+  | "shared-names"
+  /** warn. "The column {example} looks like a cart or trip number but was not used. If it is one, choose it as the trip column." */
+  | "unused-cart"
+  /** warn. "Times are to the minute. Inside a minute the order of the file was taken as the order of the walk, so the waste is less certain." */
+  | "minute-times"
+  /** stop. "The time between two scans doesn't grow with the way between them. The picks were probably confirmed later, away from the shelf, so the order of the scans may not be the order of the walk." */
+  | "even-scans"
+  /** warn. "The times have no date and the clock goes back. The log was read as {n} days." */
+  | "no-dates"
+  /** warn. "{n} of {m} rows are in the file twice. Each was counted once." */
+  | "repeated-rows"
+  /** warn. "{n} quantities can't be read, such as {example}. Each was counted as 1." */
+  | "bad-quantities"
+  /** warn. "Aisles are named {values} and so on, with nothing between. They were laid side by side. {n} is the step between two names." */
+  | "aisle-steps"
+  /** warn. "Names such as {values} were read as the two sides of one aisle. That gives {n} aisles." */
+  | "aisle-sides"
   /** warn, from the audit. "{n}% of the walk comes out as wasted. That is unusually high. Check the reading." */
   | "high-waste";
 
@@ -568,7 +602,7 @@ export interface Doubt {
   n?: number;
   m?: number;
   example?: string;
-  /** For "rows-filtered" and "several-floors". */
+  /** For "rows-filtered", "several-floors", "aisle-steps", "aisle-sides", "two-readings", and for "other-sheets": the sheets left out. */
   values?: string[];
   /** For "trip-column-ignored". */
   reason?: "per-row" | "shared" | "splits-orders";

@@ -63,7 +63,7 @@ describe("qadam audit", () => {
 
   it("counts a skipped row once, and only rows that were skipped", () => {
     const text = `${HEAD},qty,qty\n${rows((i) => (i === 7 ? `${at(i)},Ann,O1,` : i === 9 ? `${at(i)},Ann,O2,DOCK,1,1` : `${at(i)},Ann,O${i >> 2},${loc(i)},${i === 20 ? "many" : 1},1`))}`;
-    expect(run("audit", file("some.csv", text)).stdout).toContain("Skipped 2 of 120 rows: 1 without a location, 1 with a location that doesn't fit.");
+    expect(run("audit", file("some.csv", text), "--anyway").stdout).toContain("Skipped 2 of 120 rows: 1 without a location, 1 with a location that doesn't fit.");
   });
 
   it('says "every trip" only when it is every trip', () => {
@@ -105,7 +105,7 @@ describe("qadam audit", () => {
   });
 
   it("promises a lower bound only when the log says what a trip is", () => {
-    const bound = "If the trips and the floor above are right, the real walk was at least this long.";
+    const bound = "If the trips and the floor above are right, and each pick was scanned at the shelf, the real walk was at least this long.";
     expect(run("audit", sample).stdout).toContain(bound);
     const f = file("orders.csv", `${HEAD}\n${rows((i) => `${at(i)},P${i % 5},O${Math.floor(i / 20)}-${i % 5},${loc(i)}`)}`);
     const text = run("audit", f, "--anyway").stdout;
@@ -139,10 +139,60 @@ it("every doubt has a sentence", () => {
     "orders-merged": true, "trip-column-ignored": true, "mixed-dates": true, returns: true, "high-waste": true,
     "two-readings": true, "no-picker-column": true, "long-trips": true, "too-far-for-the-clock": true, "scanned-later": true, "stray-dates": true,
     "negative-quantities": true, "rows-filtered": true, "several-floors": true, "zone-left-out": true, "no-header": true,
+      "trips-merged": true,
+      "trips-handed-over": true,
+      "blank-trips": true,
+      "shared-names": true,
+      "unused-cart": true,
+      "minute-times": true,
+      "even-scans": true,
+      "no-dates": true,
+      "repeated-rows": true,
+      "bad-quantities": true,
+      "aisle-steps": true,
+      "aisle-sides": true,
   };
   for (const kind of Object.keys(kinds) as DoubtKind[]) {
     const line = doubtLine({ kind, level: "warn", n: 2, m: 9, example: "X1" });
     expect(line).toMatch(/^[A-Z\d].*\.$/);
     expect(line).not.toMatch(/undefined|NaN/);
   }
+});
+
+describe("options", () => {
+  const f = file("options.csv", SAMPLE.csv());
+  for (const [args, says] of [
+    [["--bay", "0"], "--bay needs a number above 0"],
+    [["--bay", "-2"], "--bay needs a number above 0"],
+    [["--bays", "2.7"], "There is no option --bays. Did you mean --bay?"],
+    [["--door", "99"], "--door 99: the floor has"],
+    [["--door", "2.5"], "--door needs a whole number"],
+    [["--door", "back"], "--door needs left, middle, right"],
+    [["--cross-every", "7.5"], "--cross-every needs a whole number"],
+    [["--speed", "0"], "--speed needs a number above 0"],
+    [["--pitch", ""], "--pitch needs a value"],
+    [["--cost"], "--cost needs a value"],
+    [["--json=yes"], "--json takes no value"],
+  ] as const) {
+    it(`${args.join(" ")} is an error in one line`, () => {
+      const r = run("audit", f, ...args);
+      expect([r.status, r.stdout, r.stderr.trim().split("\n").length]).toEqual([1, "", 1]);
+      expect(r.stderr).toContain(says);
+    });
+  }
+
+  it("--name=value is the same as --name value", () => {
+    expect(run("audit", f, "--bay=2.7", "--door=middle").stdout).toBe(run("audit", f, "--bay", "2.7", "--door", "middle").stdout);
+  });
+
+  it("money is counted from the distance as printed, and rounded as on the page", () => {
+    const { result, ...rest } = JSON.parse(run("audit", f, "--json").stdout) as Full;
+    const text = report({ ...rest, result: { ...result, metres: { ...result.metres, walked: 92_000, best: 70_249 } } }, { speed: 1.2, cost: 18 });
+    // 21.751 km is printed as 21.8, which is 90.83 and not 90.63.
+    expect(text).toContain("21.8 km of it was for nothing");
+    expect(text).toContain("about 91 at 18 an hour");
+    const less = report({ ...rest, result: { ...result, metres: { ...result.metres, walked: 92_000, best: 81_850 } } }, { speed: 1.2, cost: 18 });
+    // 10.150 km is printed as 10.2: 42.5 becomes 43, where 42.29 was 42.
+    expect(less).toContain("about 43 at 18 an hour");
+  });
 });

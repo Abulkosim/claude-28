@@ -29,7 +29,7 @@ export function prepare(
   tours?: TourOptions,
 ): { picks: Pick[]; tours: Tour[]; floor: FloorBuild; issues: Issue[]; timeFormat: string | null; doubts: Doubt[]; noClock: boolean; trips: TripSummary } {
   const built = buildPicks(table, mapping);
-  const { floor: plan, spelling } = planFloor(built.picks, pattern, floor);
+  const { floor: plan, spelling, notes: floorNotes } = planFloor(built.picks, pattern, floor);
   const picks: Pick[] = [];
   const issues = built.issues;
   let lost = 0;
@@ -46,7 +46,7 @@ export function prepare(
   for (const loc of new Set(spelling.values())) stops[loc] = plan.stops[loc];
   const clock = built.clock !== false;
   const done = { ...plan, stops };
-  const { tours: cut, summary, other } = cutTrips(picks, { ...tours, clock }, done);
+  const { tours: cut, summary, other, notes } = cutTrips(picks, { ...tours, clock }, done);
   return {
     picks,
     tours: cut,
@@ -54,7 +54,7 @@ export function prepare(
     floor: done,
     issues,
     timeFormat: built.timeFormat,
-    doubts: readingDoubts({ table, mapping, pattern, built, picks, floor: done, tours: cut, trips: summary, other }),
+    doubts: readingDoubts({ table, mapping, pattern, built, picks, floor: done, tours: cut, trips: summary, other, notes, floorNotes, params: floor }),
     noClock: !clock,
   };
 }

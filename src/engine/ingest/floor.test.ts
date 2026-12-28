@@ -178,7 +178,9 @@ describe("buildTours", () => {
   });
 
   it("rows without an id don't fall into one endless trip", () => {
-    expect(view([pick(0, "a", "", "T1"), pick(1, "a"), pick(60, "a"), pick(61, "a", "", "T2")])).toHaveLength(4);
+    expect(view([pick(0, "a", "", "T1"), pick(20, "a"), pick(60, "a"), pick(81, "a", "", "T2")])).toHaveLength(4);
+    // Close to a trip, they belong to it.
+    expect(view([pick(0, "a", "", "T1"), pick(1, "a"), pick(60, "a"), pick(61, "a", "", "T2")]).map((t) => t[1])).toEqual([[0, 1], [2, 3]]);
   });
 
   it("breaks ties by file row and gives every trip its own id", () => {

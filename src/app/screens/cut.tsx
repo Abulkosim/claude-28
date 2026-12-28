@@ -1,4 +1,5 @@
-import type { RowFilter, RowKinds, TripSummary } from "../../engine/types";
+import { useState } from "react";
+import type { RowFilter, RowKinds, SheetInfo, TripSummary } from "../../engine/types";
 import type { Settings } from "../data";
 import { fill, useT, type Dict } from "../i18n";
 import { Button } from "../ui/button";
@@ -36,7 +37,7 @@ export function Cut({ trips, column, open, onOpen, onChange }: { trips: TripSumm
               label: `${sentence(t.cut.rules[c.rule](column, c.rule === trips.rule ? usual : c.rule === "pauses" ? 5 : 20))}${f.lang === "zh" ? "，" : ", "}${t.cut.trips(c.trips)}`,
               note: t.cut.notes[c.rule],
               more: trips.gapMin !== null && (
-                <Field label={t.cut.pause} className="max-w-[400px]">
+                <Field label={t.cut.pause} note={trips.rule === "trip-column-pauses" ? t.cut.pauseNote : undefined} className="max-w-[520px]">
                   <NumberField className="w-36 shrink-0" label={t.cut.pause} unit={t.levers.minutesUnit} value={trips.gapMin} min={1} max={120} step={1} onChange={(v) => onChange({ rule: trips.rule, gapMin: Math.round(v) })} />
                 </Field>
               ),
@@ -49,6 +50,32 @@ export function Cut({ trips, column, open, onOpen, onChange }: { trips: TripSumm
 }
 
 const sentence = (s: string) => s[0].toUpperCase() + s.slice(1);
+
+/** Which sheets of a workbook are read, as one log. Nothing changes until the button is pressed, because each time the file is read again. */
+export function Sheets({ sheets, onRead }: { sheets: SheetInfo[]; onRead: (names: string[]) => void }) {
+  const { t } = useT();
+  const [chosen, choose] = useState(() => sheets.filter((s) => s.read).map((s) => s.name));
+  const same = sheets.every((s) => s.read === chosen.includes(s.name));
+  return (
+    <fieldset className="mt-5 max-w-[500px]">
+      <legend className="text-sm font-medium">{t.check.sheets}</legend>
+      <p className="text-xs text-quiet">{t.check.sheetsNote}</p>
+      <div className="mt-1 max-h-[260px] overflow-y-auto">
+        {sheets.map((s) => (
+          <Checkbox key={s.name} checked={chosen.includes(s.name)} onCheckedChange={(on) => choose(sheets.map((x) => x.name).filter((x) => (x === s.name ? on === true : chosen.includes(x))))}>
+            <span className="min-w-0 break-words">{s.name}</span>
+            <span className="shrink-0 text-quiet">{t.check.rows(s.rows)}</span>
+          </Checkbox>
+        ))}
+      </div>
+      {!same && (
+        <Button className="mt-2" disabled={!chosen.length} onClick={() => onRead(chosen)}>
+          {t.check.readSheets}
+        </Button>
+      )}
+    </fieldset>
+  );
+}
 
 /** For a log that also has put-aways or cancelled lines: which kinds of rows are picks. */
 export function RowsToCount({ kinds, filter, onChange }: { kinds: RowKinds[]; filter: RowFilter | null; onChange: (v: RowFilter | null) => void }) {

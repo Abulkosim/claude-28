@@ -15,6 +15,15 @@
   unicode-range: U+2BB;
 }
 
+/* Print, and a copy laid out as on paper to be measured (see report.tsx). */
+@custom-variant print {
+  @media print {
+    @slot;
+  }
+  .as-print & {
+    @slot;
+  }
+}
 @custom-variant night (&:where([data-theme="night"], [data-theme="night"] *));
 
 /* ── Tokens. Day first, night is the same floor with the lights off. ── */
@@ -227,7 +236,8 @@
   ::before,
   ::after {
     animation-duration: 1ms !important;
-    transition-duration: 1ms !important;
+    /* Not a short one: with a duration, everything that moves by itself, such as the replay handle, starts a transition on every frame and stands still. */
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 }

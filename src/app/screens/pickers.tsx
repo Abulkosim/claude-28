@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import type { Counted } from "../data";
 import { useT } from "../i18n";
+import { split } from "../money";
 import { Button } from "../ui/button";
 import { Table, Td, Th, Tr } from "../ui/table";
 import { Section, useUnit } from "./parts";
@@ -11,7 +12,13 @@ export function Pickers({ counted }: { counted: Counted }) {
   const { t, f } = useT();
   const u = useUnit(counted);
   const [all, setAll] = useState(false);
-  const rows = useMemo(() => [...counted.result.pickers].sort((a, b) => b.walked - b.best - (a.walked - a.best)), [counted]);
+  const rows = useMemo(() => {
+    const { pickers, metres: m } = counted.result;
+    const sorted = [...pickers].sort((a, b) => b.walked - b.best - (a.walked - a.best));
+    const walked = split(sorted.map((p) => p.walked), m.walked, u.grain);
+    const wasted = split(sorted.map((p) => p.walked - p.best), m.walked - m.best, u.grain);
+    return sorted.map((p, i) => ({ ...p, shown: { walked: walked[i], wasted: wasted[i] } }));
+  }, [counted, u.grain]);
   const shareOf = (p: (typeof rows)[number]) => (p.walked > 0 ? (p.walked - p.best) / p.walked : 0);
   // One precision for the column: tenths when every share is small.
   const decimals = rows.every((p) => shareOf(p) < 0.0995) ? 1 : 0;
@@ -37,8 +44,8 @@ export function Pickers({ counted }: { counted: Counted }) {
               </Td>
               <Td num className="text-quiet max-sm:hidden">{f.int(p.tours)}</Td>
               <Td num className="text-quiet max-md:hidden">{f.int(p.picks)}</Td>
-              <Td num className="max-sm:hidden">{u.q(p.walked).value}</Td>
-              <Td num className="font-semibold">{u.q(p.walked - p.best).value}</Td>
+              <Td num className="max-sm:hidden">{u.q(p.shown.walked).value}</Td>
+              <Td num className="font-semibold">{u.q(p.shown.wasted).value}</Td>
               <Td num>{f.share(shareOf(p), decimals)}</Td>
             </Tr>
           ))}

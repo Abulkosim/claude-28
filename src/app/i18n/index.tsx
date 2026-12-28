@@ -9,7 +9,7 @@ import { zh } from "./zh";
 
 export type { Dict, Lang };
 
-const DICTS: Record<Lang, Dict> = { en, ru, uz, zh };
+export const DICTS: Record<Lang, Dict> = { en, ru, uz, zh };
 
 export const LANGS: { value: Lang; label: string; short: string; tag: string }[] = [
   { value: "en", label: "English", short: "EN", tag: "en" },

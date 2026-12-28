@@ -62,9 +62,9 @@ export function Header() {
         Qadam
       </button>
       <p className="flex min-w-0 grow items-baseline text-sm text-quiet" title={name ? [name, when].filter(Boolean).join(", ") : undefined}>
-        {name && <span className={cn("truncate", sample && "max-sm:hidden")}>{name}</span>}
-        {sample && <span className="shrink-0 whitespace-nowrap max-sm:hidden">{log?.sep}{t.header.sampleNote}</span>}
-        {when && <span className="shrink-0 whitespace-nowrap max-sm:hidden">{log?.sep}{when}</span>}
+        {name && <span className={cn("truncate", sample && "max-lg:hidden")}>{name}</span>}
+        {sample && <span className="shrink-0 whitespace-nowrap max-lg:hidden">{log?.sep}{t.header.sampleNote}</span>}
+        {when && <span className={cn("shrink-0 whitespace-nowrap", sample ? "max-lg:hidden" : "max-sm:hidden")}>{log?.sep}{when}</span>}
       </p>
 
       <div className={cn("flex shrink-0 items-center gap-1 max-md:hidden", bare && "-mr-[11px]")}>
@@ -129,8 +129,8 @@ export function Header() {
         )}
       </div>
     </div>
-      {/* On a phone there is no room for it beside the buttons, and it has to be read. */}
-      {sample && <p className="-mt-2 text-sm text-quiet sm:hidden">{[name, t.header.sampleNote, ...(when ? [when] : [])].join(log?.sep)}</p>}
+      {/* On a phone or a tablet there is no room for it beside the buttons, and it has to be read. */}
+      {sample && <p className="-mt-2 text-sm text-quiet lg:hidden">{[name, t.header.sampleNote, ...(when ? [when] : [])].join(log?.sep)}</p>}
     </header>
   );
 }

@@ -37,8 +37,8 @@ export interface Format {
   int(v: number): string;
   /** Up to two decimals, only as many as needed: 1.2, 18, 0.75 */
   plain(v: number): string;
-  /** "187.4 km" from 1,000 m up, "640 m" below. Pass a unit to keep a column in one unit. */
-  metres(m: number, unit?: "km" | "m"): Quantity;
+  /** "187.4 km" from 1,000 m up, "640 m" below, "1,205 km" from a thousand km up. Pass a unit to keep a column in one unit, and `whole` for one without decimals. */
+  metres(m: number, unit?: "km" | "m", whole?: boolean): Quantity;
   /** "14 h 10 min", "25 min", "40 s" */
   duration(seconds: number): string;
   money(v: number, currency: string): string;
@@ -112,9 +112,9 @@ export function formatter(lang: Lang): Format {
     units,
     int: (v) => int.format(zero(Math.round(v))),
     plain: (v) => plain.format(zero(v)),
-    metres(m, unit) {
+    metres(m, unit, whole) {
       const u = unit ?? (Math.round(Math.abs(m)) >= 1000 ? "km" : "m");
-      const value = u === "km" ? one.format(zero(Math.round(m / 100) / 10)) : int.format(zero(Math.round(m)));
+      const value = u === "km" ? (whole || Math.abs(m) >= 999_950 ? int.format(zero(Math.round(m / 1000))) : one.format(zero(Math.round(Number((m / 100).toFixed(6))) / 10))) : int.format(zero(Math.round(m)));
       return { value, unit: units[u], text: value + NB + units[u] };
     },
     duration(seconds) {

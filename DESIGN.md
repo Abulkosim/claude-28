@@ -51,16 +51,17 @@ Sofia Sans was the first choice and was dropped: it has no `ʻ` (U+02BB), which 
 
 ## Layout
 
-Left aligned, one wide column up to 1,680 px, generous outer margin. The first screen holds the headline, the whole plan with its door, and the replay bar, so the plan is limited in height, stands at the left with about two thirds of the width, and a table takes the rest: "Where the waste is", or the stops of the trip in hand. On wide screens the plan gets the extra. The table names the five worst places and puts all others in one last row, so the column adds up to the headline. What the colours mean is said under the table, so that the plan keeps its height; on a narrow window it is said under the plan. No cards. No pills. No boxes around sections: space separates them, and a rule appears only where space can't do the job (table rows).
+Left aligned, one wide column up to 1,680 px, generous outer margin. The first screen holds the headline, the whole plan with its door, and the replay bar, so the plan is limited in height, stands at the left with about two thirds of the width, and a table takes the rest: "Where the waste is", or the stops of the trip in hand. On wide screens the plan gets the extra. The table names the five worst places and puts all others in one last row, so the column adds up to the headline. The switch between "Walked" and "Best order" stands directly above the plan it changes. In "Best order" the table has its own title, and for a trip it lists the best order: number, location, metres from the last stop, no wasted column. The floor block is as tall as the taller of the plan and its side column, at every width and floor shape, so nothing can run into the replay bar. What the colours mean is said under the table, so that the plan keeps its height; under a low plan, and on a narrow window, it is said under the plan. No cards. No pills. No boxes around sections: space separates them, and a rule appears only where space can't do the job (table rows).
 
 ```
 Qadam  Sample warehouse, made up, Tue 13 Oct        Report  EN  ☼  [Open a pick log]
 
 This shift walked 197.8 km.
-62.2 km of it was for nothing.                               Walked  Best order
+62.2 km of it was for nothing.
 That is 14 h 24 min of walking. About €259 a day at €18 an hour.
 Change how the work is organised and up to 137.3 km comes off.
 
+Walked  Best order
  A  B  C  D  E  F  G  H                 Where the waste is
 ┌───────────────────────────┐           Place           Walked, km   Wasted, km
 │ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌ ▌▌   │           Front walkway         63.8         21.9
@@ -93,7 +94,7 @@ Phone: same order, one column. The floor rotates so aisles run across the screen
 A flow map on a floor plan. Minard's map is the reference.
 
 - A plan, drawn like a plan. Racks are flat `--rack` slabs between the aisles, with a gap at each cross aisle. No 3D, no isometric, no shadows, no grid.
-- Each stretch of walkway carries one solid band, centred in the walkway. **Its width is the traffic there**, on one scale for the whole drawing and both views. The front cross aisle is a trunk that thins away from the door; an aisle tapers where people turn back.
+- Each stretch of walkway carries one solid band, centred in the walkway. **Its width grows with the traffic there, but less than in proportion**: four times the passes is under twice as wide, so that a quiet aisle stays visible beside the trunk. One scale serves the whole drawing and both views. The legend therefore only says "the wider the band, the more often it was walked". The front cross aisle is a trunk that thins away from the door; an aisle tapers where people turn back.
 - **Red is the wasted metres.** Inside a band, the red share of the width is the wasted share of the walking there. Each trip's red is spread over the stretches its best route would skip and adds up to that trip's waste, so the red on the whole map adds up to the headline number. Flat, no blur, no stacking.
 - "Best order" view: the bands slim down to the best-route traffic and the red is gone. The switch animates the widths over 200 ms.
 - Beside the list of swaps, and only there, racks are tinted, quietly, by how often the bays beside them were picked. Busy items stored far from the door show up as dark bays deep in the building.

@@ -23,8 +23,8 @@ describe("why no row can be counted", () => {
 
 describe("what was left out", () => {
   it("counts returns, and rows no one has named", () => {
-    expect(leftOut({ issues: [issue("bad-time", 10), issue("bad-quantity", 5)], doubts: returns(620), lost: 640 })).toEqual({ returns: 620, stray: 0, filtered: 0, other: 10 });
-    expect(leftOut({ issues: [], doubts: [], lost: 0 })).toEqual({ returns: 0, stray: 0, filtered: 0, other: 0 });
+    expect(leftOut({ issues: [issue("bad-time", 10), issue("bad-quantity", 5)], doubts: returns(620), lost: 640 })).toEqual({ returns: 620, stray: 0, filtered: 0, copies: 0, other: 10 });
+    expect(leftOut({ issues: [], doubts: [{ kind: "repeated-rows", level: "warn", n: 30 }], lost: 30 })).toEqual({ returns: 0, stray: 0, filtered: 0, copies: 30, other: 0 });
   });
   it("is never nothing when rows are missing from the picks", async () => {
     // Every third row is a return, and a type column marks some that are not picks.

@@ -13,10 +13,11 @@ import { NumberField } from "../ui/number-field";
 import { Select } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { Segmented } from "../ui/toggle-group";
-import { Cut, RowsToCount } from "./cut";
+import { Cut, RowsToCount, Sheets } from "./cut";
 import { DoubtLines } from "./doubts";
 import { Field, Plan } from "./parts";
 import { Skipped } from "./skipped";
+import { toCheck } from "./trust";
 
 const ROLES: Role[] = ["time", "date", "loc", "picker", "order", "tour", "sku", "qty"];
 const TOKENS: TokenRole[] = ["zone", "aisle", "bay", "level", "slot", "ignore"];
@@ -35,6 +36,7 @@ const FIX: Partial<Record<DoubtKind, { at: string; roles?: Role[] }>> = {
   "giant-trips": { at: "trips", roles: ["order", "tour"] },
   "long-trips": { at: "trips", roles: ["order", "tour"] },
   "too-far-for-the-clock": { at: "building" },
+  "even-scans": { at: "col-time", roles: ["time"] },
 };
 
 /** The same for doubts that don't stop anyone. */
@@ -46,6 +48,11 @@ const LEADS: Partial<Record<DoubtKind, string>> = {
   "too-far-for-the-clock": "building",
   "deep-floor": "building",
   "rows-filtered": "rows",
+  "trips-merged": "trips",
+  "trips-handed-over": "trips",
+  "blank-trips": "trips",
+  "shared-names": "col-picker",
+  "no-dates": "col-date",
 };
 
 /** Under this many picks a missing floor says nothing about the codes. */
@@ -53,7 +60,7 @@ const FEW = 10;
 
 export function Check({ opened, settings, preview }: { opened: Opened; settings: Settings; preview: Preview | null }) {
   const { t, f } = useT();
-  const { change, count, show, openSheet } = useStore.getState();
+  const { change, count, show, openSheets } = useStore.getState();
   const counted = useStore((s) => s.counted);
   const { mapping, pattern, floor } = settings;
 
@@ -90,7 +97,7 @@ export function Check({ opened, settings, preview }: { opened: Opened; settings:
   const ready = !problem && preview !== null;
 
   // The bar at the foot already says what is wrong, so the doubt that says the same stays out.
-  const doubts = preview?.doubts.filter((d) => !(problem && (d.kind === "nothing-placed" || (d.kind === "rows-filtered" && !preview.picks)))) ?? [];
+  const doubts = preview ? toCheck(preview.doubts, problem !== null, preview.picks) : [];
   const stop = ready ? doubts.find((d) => d.level === "stop") : undefined;
   const only = (preview?.trips.choices.length ?? 0) < 2;
   const settle = stop && (FIX[stop.kind] ?? { at: "codes" });
@@ -114,22 +121,23 @@ export function Check({ opened, settings, preview }: { opened: Opened; settings:
     goTo(aim);
   };
 
-  /** The way out of a doubt that is not the first action. A zone left out is put back in one click. */
+  /** The way out of a doubt that is not the first action. A column left out is put to use in one click. */
   const way = (d: Doubt) => {
-    const zone = d.kind === "zone-left-out" ? opened.headers.indexOf(d.example ?? "") : -1;
-    const at = LEADS[d.kind] ?? (zone >= 0 && mapping.loc !== null ? "zone" : null);
+    const col = opened.headers.indexOf(d.example ?? "");
+    const at = LEADS[d.kind] ?? (col < 0 ? null : d.kind === "zone-left-out" && mapping.loc !== null ? "zone" : d.kind === "unused-cart" ? "cart" : null);
     if (!at || (at === "trips" && only)) return null;
     const act = () => {
-      if (at === "zone") return change({ mapping: { ...mapping, loc: null, locParts: [zone, mapping.loc!] } });
+      if (at === "zone") return change({ mapping: { ...mapping, loc: null, locParts: [col, mapping.loc!] } });
+      if (at === "cart") return change({ mapping: { ...mapping, tour: col } });
       if (at === "trips") setCutting(true);
-      if (at === "col-picker") setEditing((e) => [...new Set<Role>([...e, "picker"])]);
+      if (at.startsWith("col-")) setEditing((e) => [...new Set<Role>([...e, at.slice(4) as Role])]);
       goTo(at);
     };
     return (
       <>
         {f.gap}
         <Button variant="text" className="inline whitespace-normal text-left text-base font-normal" onClick={act}>
-          {at === "zone" ? t.check.addZone(d.example!) : fixLabel(t, at)}
+          {at === "zone" ? t.check.addZone(d.example!) : at === "cart" ? t.check.useTrip(d.example!) : fixLabel(t, at)}
         </Button>
       </>
     );
@@ -185,15 +193,7 @@ export function Check({ opened, settings, preview }: { opened: Opened; settings:
         <Cut trips={preview.trips} column={opened.headers[mapping.tour ?? -1] ?? ""} open={cutting} onOpen={setCutting} onChange={(trips) => change({ trips })} />
       )}
       {sheets.length > 1 && (sheets.filter((s) => s.log || s.read).length > 1 || doubts.some((d) => d.kind === "not-first-sheet")) && (
-        <Field label={t.check.sheet} className="mt-4 max-w-[500px]">
-          <Select
-            className="w-60 max-w-[60%] shrink-0"
-            label={t.check.sheet}
-            value={sheets.filter((s) => s.read).length > 1 ? JOINED : (sheets.find((s) => s.read)?.name ?? "")}
-            onChange={(v) => v !== JOINED && void openSheet(v)}
-            options={[...(sheets.filter((s) => s.read).length > 1 ? [{ value: JOINED, label: t.check.sheetsJoined(sheets.filter((s) => s.read).length) }] : []), ...sheets.map((s) => ({ value: s.name, label: s.name, hint: t.check.rows(s.rows) }))]}
-          />
-        </Field>
+        <Sheets key={opened.id} sheets={sheets} onRead={(names) => void openSheets(names)} />
       )}
 
       <div className="mt-10 grid gap-x-20 gap-y-14 lg:grid-cols-[minmax(0,500px)_minmax(0,1fr)]">
@@ -371,19 +371,22 @@ function Columns({ opened, mapping, preview, editing, onEdit, onChange }: Column
           const absent = missing(role, mapping);
           const unsure = !absent && (opened.confidence[role] ?? 1) < SURE && guessed[role] === col && (!joined || guessed.locParts === parts);
           const seen = joined ? (preview?.pattern.examples ?? []).slice(0, 3).map((e) => e.code) : col === null ? [] : (opened.samples[col] ?? []);
-          const note = absent ? t.check.needed : [...(unsure ? [t.check.unsure] : []), ...seen].join(", ");
+          // A time is long, and one that is whole says more than three that are cut.
+          const long = role === "time" || role === "date";
+          const some = long ? seen.slice(0, 1) : seen;
+          const note = absent ? t.check.needed : [...(unsure ? [t.check.unsure] : []), ...some].join(", ");
           const options = [{ value: NONE, label: t.check.none }, ...(role === "loc" ? [{ value: JOINED, label: t.check.joined }] : []), ...columns];
           const open = asked.includes(role) || editing.includes(role) || absent;
           return (
             <Fragment key={role}>
               <div id={`col-${role}`} className="scroll-mt-6">
                 {open ? (
-                  <Row label={t.check.roles[role]} note={note} loud={unsure || absent}>
+                  <Row label={t.check.roles[role]} note={note} loud={unsure || absent} whole={long}>
                     <Select className={cn("w-full", col === null && !joined && "text-quiet")} label={t.check.roles[role]} value={joined ? JOINED : col === null ? NONE : String(col)} onChange={(v) => pick(role, v)} options={options} />
                   </Row>
                 ) : (
                   <div className="flex min-h-11 items-baseline gap-4 py-2.5 text-sm">
-                    <p className="min-w-0 grow truncate text-quiet">
+                    <p className={cn("min-w-0 grow text-quiet", long ? "break-words" : "truncate")}>
                       <Rich
                         text={f.pair("{role}", "{column}")}
                         parts={{
@@ -394,7 +397,7 @@ function Columns({ opened, mapping, preview, editing, onEdit, onChange }: Column
                             ) : (
                               <>
                                 <span className="text-ink">{joined ? parts.map((p) => columns[p]?.label).join(" + ") : columns[col!]?.label}</span>
-                                {seen.length > 0 && f.list(["", ...seen])}
+                                {some.length > 0 && f.list(["", ...some])}
                               </>
                             ),
                         }}
@@ -437,12 +440,12 @@ function Columns({ opened, mapping, preview, editing, onEdit, onChange }: Column
   );
 }
 
-function Row({ label, note, loud, quiet, children }: { label: string; note: string; loud?: boolean; quiet?: boolean; children: ReactNode }) {
+function Row({ label, note, loud, quiet, whole, children }: { label: string; note: string; loud?: boolean; quiet?: boolean; whole?: boolean; children: ReactNode }) {
   return (
     <div className={cn("grid min-h-14 grid-cols-[minmax(0,1fr)_minmax(0,210px)] items-center gap-4 py-1.5 max-sm:grid-cols-[minmax(0,1fr)_minmax(0,168px)]", quiet && "pl-4")}>
       <div className="min-w-0 text-sm">
         <span className={quiet ? "text-quiet" : "font-medium"}>{label}</span>
-        {note && <span className={cn("block text-xs", loud ? "line-clamp-2 text-ink" : "truncate text-quiet")}>{note}</span>}
+        {note && <span className={cn("block text-xs", loud ? "text-ink" : "text-quiet", whole ? "break-words" : loud ? "line-clamp-2" : "truncate")}>{note}</span>}
       </div>
       {children}
     </div>

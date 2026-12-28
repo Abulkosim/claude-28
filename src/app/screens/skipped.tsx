@@ -7,7 +7,7 @@ import { fill, useT } from "../i18n";
 export function Skipped({ issues, unknown, doubts, lost }: { issues: Issue[]; unknown: FloorBuild["unknown"]; doubts: Doubt[]; lost: number }) {
   const { t } = useT();
   const rest = leftOut({ issues, doubts, lost });
-  const others = (["returns", "stray", "filtered", "other"] as const).filter((k) => rest[k] > 0);
+  const others = (["returns", "stray", "filtered", "copies", "other"] as const).filter((k) => rest[k] > 0);
   const codes = unknown
     .slice(0, 4)
     .map((u) => `${u.code} (${u.count})`)

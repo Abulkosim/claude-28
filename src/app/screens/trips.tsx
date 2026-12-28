@@ -2,12 +2,15 @@ import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { hasDates, type Counted } from "../data";
 import { useT } from "../i18n";
 import { useKeys } from "../keys";
-import { NOTHING } from "../money";
+import { bestOrders } from "../export";
+import { isNothing } from "../money";
 import { showFloor } from "../scroll";
 import { useStore } from "../store";
+import { tripTotals } from "../trip";
 import { Button } from "../ui/button";
 import { cn } from "../ui/cn";
 import { Table, Td, Th, Tr } from "../ui/table";
+import { Download } from "./download";
 import { Section } from "./parts";
 
 type Column = "trip" | "picker" | "time" | "stops" | "walked" | "best" | "wasted";
@@ -19,7 +22,7 @@ export function Trips({ counted }: { counted: Counted }) {
   const { input, result, noClock } = counted;
   const chosen = useStore((s) => s.trip);
   const setTrip = useStore((s) => s.setTrip);
-  const nothing = result.metres.walked - result.metres.best < NOTHING;
+  const nothing = isNothing(result.metres);
   const [sort, setSort] = useState<{ by: Column; down: boolean }>({ by: "wasted", down: true });
   const [shown, setShown] = useState(FIRST);
   /** The row the keyboard is on: a position in the list, not a trip. */
@@ -88,6 +91,7 @@ export function Trips({ counted }: { counted: Counted }) {
   if (nothing) return null;
   return (
     <Section title={t.trips.title}>
+      <Download label={t.lists.downloadStops} fileName={t.lists.stopsFile} rows={() => bestOrders(counted, t)} className="mt-1.5" />
       <Table className="mt-4">
         <thead>
           <Tr>
@@ -101,7 +105,8 @@ export function Trips({ counted }: { counted: Counted }) {
           </Tr>
         </thead>
         <tbody ref={body}>
-          {rows.slice(0, shown).map(({ i, tour, r, wasted }, pos) => {
+          {rows.slice(0, shown).map(({ i, tour }, pos) => {
+            const m = tripTotals(result)[i];
             const time = many ? f.dateTime(tour.start) : f.time(tour.start);
             return (
               <Tr
@@ -111,7 +116,7 @@ export function Trips({ counted }: { counted: Counted }) {
                 onFocus={() => setAt(pos)}
                 onKeyDown={(e) => onKey(e, pos)}
                 onClick={() => pick(i)}
-                className={cn("cursor-pointer transition-colors duration-150 hover:bg-ink/5 focus-visible:-outline-offset-2", chosen === i && "bg-ink/10 hover:bg-ink/10")}
+                className={cn("cursor-pointer transition-colors duration-150 hover:bg-ink/5 relative outline-none focus-visible:after:absolute focus-visible:after:-inset-x-2.5 focus-visible:after:inset-y-0 focus-visible:after:outline-2 focus-visible:after:outline-ink", chosen === i && "bg-ink/10 hover:bg-ink/10")}
               >
                 <Td className="font-medium max-sm:py-2.5 sm:whitespace-nowrap">
                   <span className="break-all">{tour.id}</span>
@@ -130,12 +135,12 @@ export function Trips({ counted }: { counted: Counted }) {
                 <Td num className="text-quiet max-md:hidden">
                   {f.int(tour.picks.length)}
                 </Td>
-                <Td num>{f.metres(r.walked, "m").value}</Td>
+                <Td num>{f.metres(m.walked, "m").value}</Td>
                 <Td num className={wide}>
-                  {f.metres(r.best, "m").value}
+                  {f.metres(m.best, "m").value}
                 </Td>
                 <Td num className="font-semibold">
-                  {f.metres(wasted, "m").value}
+                  {f.metres(m.wasted, "m").value}
                 </Td>
               </Tr>
             );

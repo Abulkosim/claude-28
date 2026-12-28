@@ -14,6 +14,8 @@ interface Told {
   example: string;
   /** Already put in a row. */
   values: string;
+  /** The person was stopped for it, so it is certain and not only odd. */
+  stop: boolean;
   reason?: Doubt["reason"];
   /** The trip rule that was used, for a log that can be read two ways. */
   used?: string;
@@ -48,16 +50,17 @@ export const en = {
   verdict: {
     walked: (days: number) => (days === 1 ? "This shift walked {walked}." : `These ${n(days, { one: "day", other: "days" })} walked {walked}.`),
     wasted: "{wasted} of it was for nothing.",
-    noneTitle: (days: number) => (days === 1 ? "This shift already walked the shortest way." : `These ${n(days, { one: "day", other: "days" })} already walked the shortest way.`),
-    noneSize: "It walked {walked}, only {wasted} too many.",
-    noneZero: "It walked {walked}, and no order is shorter.",
+    noneTitle: (days: number) => (days === 1 ? "This shift walked the shortest way." : `These ${n(days, { one: "day", other: "days" })} walked the shortest way.`),
+    almostTitle: (days: number) => (days === 1 ? "This shift walked almost the shortest way." : `These ${n(days, { one: "day", other: "days" })} walked almost the shortest way.`),
+    noneSize: "It walked {walked}, and no order is shorter.",
+    almostSize: "It walked {walked}, within {over} of the shortest.",
     close: "That is already close to the shortest way: {over} over.",
     money: "That is {hours} of walking at {speed}. About {money} a day at {rate} an hour{yearly}.",
     moneyDays: "That is {hours} of walking a day for nothing, at {speed}. About {money} a day at {rate} an hour{yearly}.",
     yearly: ", about {year} over {days}",
     workdays: (v: number) => n(v, { one: "working day", other: "working days" }),
     more: "Change how the work is organised and up to {saved} comes off.",
-    moreNone: "Nothing is left in the order of picking. Shared carts and better places for fast items could still take off up to {saved}.",
+    moreNone: "The order of picking has almost nothing left to give. Shared carts and better places for fast items could take off up to {saved}.",
     what: "A pick log is the list of every line picked: when, from which location, by whom. Most warehouse systems export it as pick history or completed tasks.",
     skipped: (lost: number, all: number) => `${int(lost)} of ${n(all, { one: "row", other: "rows" })} could not be read and are not in these numbers.`,
     skippedLink: "See which",
@@ -95,6 +98,7 @@ export const en = {
     otherPlaces: (v: number) => n(v, { one: "other place", other: "other places" }),
     where: "Where the waste is",
     whereWalked: "Where the walking is",
+    whereBest: "Where the best order walks less",
     place: "Place",
     walkedHere: "{place}: walked {walked}",
     walkedWasted: "{place}: walked {walked}, {wasted} of it wasted",
@@ -121,7 +125,7 @@ export const en = {
     order: "The shortest order for every trip",
     orderTakes: "The system has to work out the order for each trip.",
     orderSort: "This includes what the sort gives.",
-    orderDone: "Nothing left here. The trips were already walked in the best order.",
+    orderDone: "Nothing worth saving here. The trips are within 1% of the best order.",
     carts: "Put orders on one cart",
     cartsTakes: "On top of the shortest order. Up to {orders} on a cart, started within {window} of each other. Each order needs its own box on the cart.",
     cartsOne: "No saving with {orders} on a cart.",
@@ -187,7 +191,11 @@ export const en = {
       `${n(trips, { one: "trip", other: "trips" })}, ${n(picks, { one: "pick", other: "picks" })}, ${pickers ? `${n(pickers, { one: "picker", other: "pickers" })}, ` : ""}${n(locations, { one: "location", other: "locations" })}.`,
     walkedTerm: "Walked",
     walked: "{term} is the way from the door, through the picks in the order they were scanned, and back to the door, by the shortest way through the aisles.",
-    atLeast: "If the trips and the floor above are right, the real walk was at least this long.",
+    atLeast: "If the trips and the floor above are right, and each pick was scanned at the shelf, the real walk was at least this long.",
+    tooLong: "If pickers put more orders on a cart than we could see, the real walk is shorter than this.",
+    joined: "Which orders shared a cart is worked out from the times.",
+    byPause: "A trip is taken to start and end at the door, with a pause between two trips.",
+    reading: "What to know about this reading",
     bestTerm: "Best order",
     best: "{term} is the shortest way to visit the same picks, worked out for every trip. A plain sort of the pick list gets only part of it.",
     provenAll: "For every trip here it is proven that no shorter way exists.",
@@ -284,6 +292,7 @@ export const en = {
       returns: (v: number) => `${int(v)} had a quantity below zero, which is a return`,
       stray: (v: number) => `${int(v)} had a date far from the rest`,
       filtered: (v: number) => `${int(v)} were not picks`,
+      copies: (v: number) => `${int(v)} were in the file twice`,
       other: (v: number) => `${int(v)} had something else missing`,
     },
     example: (row: number, text: string) => (text ? `row ${int(row)}: ${text}` : `row ${int(row)}`),
@@ -294,9 +303,11 @@ export const en = {
     fixCodes: "Check the location code",
     fixTrips: "Check how trips are cut",
     addZone: (col: string) => `Add ${col} to the location`,
+    useTrip: (col: string) => `Use ${col} as the trip column`,
+    sheets: "Sheets",
+    readSheets: "Read these sheets",
+    sheetsNote: "Only sheets with the same columns can be read as one log.",
     fixBuilding: "Check the sizes",
-    sheet: "Sheet",
-    sheetsJoined: (v: number) => n(v, { one: "sheet", other: "sheets" }) + " as one",
     picks: (picks: number, trips: number) => `${n(picks, { one: "pick", other: "picks" })} in ${n(trips, { one: "trip", other: "trips" })}`,
     needLoc: "Choose the column with the location to go on. If it is split, choose at least two.",
     needAisle: "Say which part of the code is the aisle and which is the bay.",
@@ -341,11 +352,11 @@ export const en = {
     change: "Change",
     title: "How the trips are cut",
     rules: {
-      "trip-column": (col: string, _min: number) => `by the column ${col}`,
-      "trip-column-pauses": (col: string, min: number) => `by the column ${col}, and a new one after a pause of ${int(min)}\u00a0min`,
+      "trip-column": (col: string, _min: number) => `each value of the column ${col}, for each picker`,
+      "trip-column-pauses": (col: string, min: number) => `each value of the column ${col}, for each picker, and a new one after a stop long enough to go to the door and unload, or after a pause of ${int(min)}\u00a0min`,
       orders: (_col: string, _min: number) => "each order is a trip of its own",
-      "orders-chained": (_col: string, _min: number) => "orders are joined when there is no time to go to the door between them",
-      pauses: (_col: string, min: number) => `a new one after a pause of ${int(min)}\u00a0min`,
+      "orders-chained": (_col: string, _min: number) => "orders are joined when they were picked in turns, or when there was no time to go to the door between them",
+      pauses: (_col: string, min: number) => `the picks of one person until a pause of ${int(min)}\u00a0min`,
     },
     /** For someone who knows the floor and has never seen these rules. */
     notes: {
@@ -358,15 +369,16 @@ export const en = {
     /** A few words for the line of sizes and for the report. */
     short: {
       "trip-column": (col: string, _min: number) => `trips by the column ${col}`,
-      "trip-column-pauses": (col: string, min: number) => `trips by the column ${col}, cut at pauses of ${int(min)}\u00a0min`,
+      "trip-column-pauses": (col: string, min: number) => `trips by the column ${col}, with a new one after a stop long enough to go to the door and unload, or a pause of ${int(min)}\u00a0min`,
       orders: (_col: string, _min: number) => "each order as a trip",
-      "orders-chained": (_col: string, _min: number) => "orders joined into trips when there was no time to go to the door",
-      pauses: (_col: string, min: number) => `trips cut at pauses of ${int(min)}\u00a0min`,
+      "orders-chained": (_col: string, _min: number) => "orders joined into trips when picked in turns, or with no time to go to the door between them",
+      pauses: (_col: string, min: number) => `a new trip for each person after a pause of ${int(min)}\u00a0min`,
     },
     shape: (all: number, p: number, min: number | null, orders: number) =>
       `${n(all, trips)}, typically ${n(p, picks)}${min === null ? "" : ` in ${n(min, { one: "minute", other: "minutes" })}`}${orders ? `, ${n(orders, { one: "order", other: "orders" })} each` : ""}`,
     trips: (v: number) => n(v, trips),
     pause: "Pause that ends a trip",
+    pauseNote: "A shorter stop ends a trip too, if it was long enough to go to the door and unload. The minutes only matter for the other stops.",
   },
   /** By the kind the reader gives. */
   doubts: {
@@ -385,7 +397,7 @@ export const en = {
     "many-left-out": ({ n: v, m, example }: Told) => `${int(v)} of ${n(m, rows)} were left out${example && `, such as those at ${example}`}.`,
     "filled-down": ({ n: v, example }: Told) => `Blank cells were filled from the row above, on ${n(v, rows)} (${example}).`,
     "mixed-rows": ({ n: v, example }: Told) => `The column ${example} has ${int(v)} different values. Every row was counted as a pick.`,
-    "other-sheets": ({ n: v, example }: Told) => `The workbook has ${n(v, { one: "other sheet that looks like a log", other: "other sheets that look like logs" })}. We read ${example}.`,
+    "other-sheets": ({ n: v, example, values }: Told) => `We read ${example}. Left out, though ${v === 1 ? "it looks like a log" : "they look like logs"} too: ${values}.`,
     "sheets-joined": ({ n: v, example }: Told) => `We read ${int(v)} sheets with the same columns as one log: ${example}.`,
     "not-first-sheet": ({ example }: Told) => `We read the sheet ${example}, which is not the first one.`,
     "orders-merged": ({ n: v }: Told) => `${n(v, { one: "trip carries", other: "trips carry" })} several orders picked in turns. Each was counted as one walk.`,
@@ -400,8 +412,8 @@ export const en = {
     "scanned-later": ({ n: v, m }: Told) => `${int(v)} of ${int(m)} moves inside trips are faster than a person can walk. The times were not all recorded at the shelf, so the scans don't always show the order of the walk, and the waste may be overstated.`,
     "zone-left-out": ({ example }: Told) => `The same locations come up under several values of the column ${example}. If they are different shelves, add that column to the location.`,
     "orders-chained": ({ n: v }: Told) => `${n(v, { one: "trip carries", other: "trips carry" })} several orders with no time to go to the door between them. Each was counted as one walk.`,
-    "long-trips": ({ n: v, m }: Told) => `Half of the ${n(v, trips)} last ${plain(m)} hours or more. That is a whole shift, not one walk.`,
-    "too-far-for-the-clock": ({ n: v, m }: Told) => `The log has ${int(v)}\u00a0km of walking in ${n(m, { one: "hour", other: "hours" })}. Nobody walks that fast. The bay length or the distance between aisles is probably too large.`,
+    "long-trips": ({ n: v, m }: Told) => `Half of the ${n(v, trips)} last ${plain(m)} ${pick(m, { one: "hour", other: "hours" })} or more. That is a whole shift, not one walk.`,
+    "too-far-for-the-clock": ({ n: v, m, stop }: Told) => `The log has ${int(v)}\u00a0km of walking in ${n(m, { one: "hour", other: "hours" })}. ${stop ? "Nobody walks that fast." : "That is faster than people walk while picking."} The bay length or the distance between aisles is probably too large.`,
     "stray-dates": ({ n: v, example }: Told) => `${n(v, { one: "row is", other: "rows are" })} dated far from the rest, such as ${example}, and not counted.`,
     "negative-quantities": ({ n: v, m }: Told) => `${int(v)} of ${int(m)} quantities are below zero, as in stock movements. They were counted as picks.`,
     "rows-filtered": ({ n: v, m, example, values }: Told) => `Only rows with ${values} in the column ${example} were counted. ${int(v)} of ${n(m, rows)} were left out.`,
@@ -409,6 +421,19 @@ export const en = {
     "no-header": () => "The file has no column names. We went by what is in the columns.",
     "mixed-dates": ({ n: v, m }: Told) => `Dates come in two styles: ${n(v, rows)} with the day first, ${int(m)} with the month first.`,
     returns: ({ n: v, example }: Told) => `${n(v, { one: "row has", other: "rows have" })} a negative quantity, such as ${example}. Returns were left out.`,
+    "trips-merged": ({ n: v, m, example }: Told) => `${int(v)} values of the column ${example} are picked in turns by one person, so they were counted as ${n(m, { one: "walk", other: "walks" })}.`,
+    "trips-handed-over": ({ n: v, example }: Told) => `${int(v)} numbers in the column ${example} go from one person to the next without a stop. Each was counted as one walk.`,
+    "blank-trips": ({ n: v, m, example }: Told) =>
+      v ? `${n(v, { one: "row has", other: "rows have" })} nothing in the column ${example} and went to the trip the picker was on.${m ? ` ${int(m)} more had no trip near and were counted apart.` : ""}` : `${n(m, { one: "row has", other: "rows have" })} nothing in the column ${example} and no trip near. They were counted apart.`,
+    "shared-names": ({ n: v, m }: Told) => `${int(v)} of ${n(m, { one: "name", other: "names" })} ${v === 1 ? "has" : "have"} work in two places at once, so several people seem to share ${v === 1 ? "it" : "them"}. Each order or trip number was counted on its own.`,
+    "unused-cart": ({ example }: Told) => `The column ${example} looks like a cart or trip number but was not used. If several orders share a cart, the real walk is much shorter.`,
+    "minute-times": () => "Times are to the minute. Inside a minute the order of the file was taken as the order of the walk, so the waste is less certain.",
+    "even-scans": () => "The time between two scans doesn't grow with the way between them. The picks were probably confirmed later, away from the shelf, so the order of the scans may not be the order of the walk.",
+    "no-dates": ({ n: v }: Told) => `The times have no date and the clock goes back. The log was read as ${n(v, { one: "day", other: "days" })}.`,
+    "repeated-rows": ({ n: v, m }: Told) => `${int(v)} of ${n(m, rows)} are in the file twice. Each was counted once.`,
+    "bad-quantities": ({ n: v, example }: Told) => `${n(v, { one: "quantity", other: "quantities" })} can't be read, such as ${example}. Each was counted as 1.`,
+    "aisle-steps": ({ values }: Told) => `Aisles are named ${values} and so on, with nothing between. They were laid side by side.`,
+    "aisle-sides": ({ n: v, values }: Told) => `Names such as ${values} were read as the two sides of one aisle. That gives ${n(v, { one: "aisle", other: "aisles" })}.`,
     "high-waste": ({ n: v }: Told) => `${int(v)}% of the walk comes out as wasted. That is unusually high, so check the reading.`,
   },
   errors: {
@@ -429,6 +454,17 @@ export const en = {
     unknown: "Something in it stopped the reading. Save it as CSV and try again.",
     countTitle: "Couldn't count this log.",
     count: "The counting stopped part way. Check the reading once more, or try a shorter period.",
+  },
+  /** The two lists to take away. The first two are the heads of their columns. */
+  lists: {
+    swaps: ["No.", "Location A", "Item at A", "Visits to A", "Location B", "Item at B", "Visits to B", "Less walking, m", "Running total, m"],
+    stops: ["Trip", "Picker", "Stop", "Location", "Item", "Order", "From the last stop, m"],
+    swapsFile: "Qadam swaps",
+    stopsFile: "Qadam best order",
+    download: "Download the list",
+    downloadStops: "Download the best order for every trip",
+    copied: "Downloads are blocked in this window, so the list was copied. Paste it into a sheet.",
+    blocked: "Downloads and copying are blocked in this window. Open Qadam in its own tab to get the list.",
   },
   report: {
     title: "Pick walking report",

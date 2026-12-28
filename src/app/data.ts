@@ -119,7 +119,7 @@ async function ask<T>(name: Name, args: unknown[], onWork: OnWork = () => {}): P
 
 const SAMPLE = "sample";
 const files = new Map<string, File>();
-const sheets = new Map<string, string>();
+const sheets = new Map<string, string[]>();
 let opens = 0;
 const sourceOf = (id: string): Source => ({ id, file: files.get(id) ?? null, sheet: sheets.get(id) });
 
@@ -133,11 +133,11 @@ export const data = {
     return ask("open", [sourceOf(id)], onWork);
   },
 
-  /** The same workbook, one sheet of it. */
-  openSheet(from: Opened, sheet: string, onWork: OnWork): Promise<Opened> {
+  /** The same workbook, other sheets of it. */
+  openSheets(from: Opened, chosen: string[], onWork: OnWork): Promise<Opened> {
     const id = `file ${++opens}`;
     files.set(id, files.get(from.id)!);
-    sheets.set(id, sheet);
+    sheets.set(id, chosen);
     return ask("open", [sourceOf(id)], onWork);
   },
 

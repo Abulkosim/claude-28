@@ -13,7 +13,9 @@ describe("metres", () => {
     expect(flat(en.metres(999.4).text)).toBe("999 m");
     expect(flat(en.metres(999.6).text)).toBe("1.0 km");
     expect(flat(en.metres(187_412).text)).toBe("187.4 km");
-    expect(flat(en.metres(1_204_700).text)).toBe("1,204.7 km");
+    expect(flat(en.metres(1_204_700).text)).toBe("1,205 km");
+    expect(flat(en.metres(999_940).text)).toBe("999.9 km");
+    expect(flat(en.metres(999_960).text)).toBe("1,000 km");
   });
   it("never lets a number and its unit part ways at a line end", () => {
     expect(en.metres(640).text).toBe("640\u00a0m");
@@ -26,9 +28,9 @@ describe("metres", () => {
     expect(flat(en.metres(640, "km").text)).toBe("0.6 km");
   });
   it("follows the language", () => {
-    expect(flat(ru.metres(1_204_700).text)).toBe("1 204,7 км");
+    expect(flat(ru.metres(1_204_700).text)).toBe("1 205 км");
     expect(flat(uz.metres(61_200).text)).toBe("61,2 km");
-    expect(flat(zh.metres(1_204_700).text)).toBe("1,204.7 公里");
+    expect(flat(zh.metres(1_204_700).text)).toBe("1,205 公里");
   });
   it("never says minus zero", () => {
     for (const l of ["en", "ru", "uz", "zh"] as Lang[]) expect(formatter(l).metres(-0.2).value).toBe("0");

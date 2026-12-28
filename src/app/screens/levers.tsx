@@ -1,11 +1,13 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Floor, type Counted } from "../data";
 import { fill, Rich, useT } from "../i18n";
-import { NOTHING, ways, worth } from "../money";
+import { itemsMoved, swapList, swapMetres } from "../export";
+import { isNothing, ways } from "../money";
 import { useStore } from "../store";
 import { Button } from "../ui/button";
 import { cn } from "../ui/cn";
 import { NumberField } from "../ui/number-field";
+import { Download } from "./download";
 import { Editable, Field, Qty, Section, useAssumptions, useFloorLabels, useUnit } from "./parts";
 
 /** The columns of the ledger, shared by its head and its rows. */
@@ -13,17 +15,17 @@ const COLS = "grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 lg:grid-cols-[minmax(0
 
 export function Levers({ counted }: { counted: Counted }) {
   const { t, f } = useT();
-  const { metres: m, counts, batching, slotting } = counted.result;
+  const { metres: m, batching, slotting } = counted.result;
   const a = useAssumptions();
   const params = useStore((s) => s.params);
   const recounting = useStore((s) => s.recounting);
   const setParams = useStore((s) => s.setParams);
   const [open, setOpen] = useState(false);
   const field = "w-36 shrink-0";
-  const day = (saved: number) => f.sum(worth(saved, counts.days, a).perDay, a.currency);
   const u = useUnit(counted);
+  const day = (saved: number) => f.sum(u.worth(saved, a).perDay, a.currency);
   const adds = ways(counted.result, counted.input.params.cartOrders);
-  const done = m.walked - m.best < NOTHING;
+  const done = isNothing(m);
   const one = params.cartOrders === 1;
 
   const row = (name: string, saved: number | null, takes: ReactNode, opts: { stale?: boolean; total?: boolean; last?: boolean } = {}) => {
@@ -133,6 +135,7 @@ export function Levers({ counted }: { counted: Counted }) {
         {open && adds.slots !== null && (
           <div id="swaps" className="animate-settle border-t border-rule pb-6 pt-4">
             <p className="max-w-[90ch] text-pretty text-sm text-quiet">{slotting.swaps.length ? [t.levers.swapNote, t.counted.sameLog, ...(slotting.exact === false ? [t.levers.estimates] : [])].join(f.gap) : t.levers.none}</p>
+            {slotting.swaps.length > 0 && <Download label={t.lists.download} fileName={t.lists.swapsFile} rows={() => swapList(counted, t)} className="mt-2" />}
             {slotting.swaps.length > 0 && <Swaps counted={counted} />}
           </div>
         )}
@@ -153,6 +156,8 @@ function Swaps({ counted }: { counted: Counted }) {
   const marks = useMemo(() => [now.a, now.b].map((code) => ({ stop: stops[code], label: code })), [now, stops]);
   const labels = useFloorLabels(layout.crossAisles.length);
   const { shift } = counted;
+  const items = useMemo(() => itemsMoved(swaps, counted.input.picks), [swaps, counted]);
+  const metres = useMemo(() => swapMetres(swaps), [swaps]);
   return (
     <div className="mt-4 grid items-start gap-x-10 gap-y-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
       <div className="lg:order-last">
@@ -174,8 +179,9 @@ function Swaps({ counted }: { counted: Counted }) {
               <span>
                 <Rich text={t.levers.swap} parts={{ a: <b className="whitespace-nowrap font-semibold">{s.a}</b>, b: <b className="whitespace-nowrap font-semibold">{s.b}</b> }} />
                 <span className="block text-xs text-quiet">{t.levers.visits(s.aVisits, s.bVisits)}</span>
+                {(items[i].a || items[i].b) && <span className="block break-words text-xs text-quiet">{f.pair(t.check.roles.sku, f.list([items[i].a || "?", items[i].b || "?"]))}</span>}
               </span>
-              <span className="font-medium">−{f.metres(s.gain, "m").text}</span>
+              <span className="font-medium">−{f.metres(metres[i], "m").text}</span>
             </button>
           </li>
         ))}

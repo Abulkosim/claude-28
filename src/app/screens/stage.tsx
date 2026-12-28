@@ -4,12 +4,14 @@ import { Floor, hasDates, useReplay, type Counted } from "../data";
 import { sameDay, withinLog, type Quantity } from "../format";
 import { Rich, useT } from "../i18n";
 import { useKeys } from "../keys";
-import { NOTHING } from "../money";
+import { isNothing, shown as asShown } from "../money";
 import { pageTop } from "../scroll";
-import { useStore } from "../store";
+import { useStore, type View } from "../store";
+import { tripTotals } from "../trip";
 import { Button } from "../ui/button";
 import { cn } from "../ui/cn";
 import { Slider } from "../ui/slider";
+import { Segmented } from "../ui/toggle-group";
 import { Tooltip } from "../ui/tooltip";
 import { Hold, Qty, useFloorLabels, useSizes, useUnit } from "./parts";
 import { Places, TripStops } from "./places";
@@ -24,6 +26,10 @@ const GAP = 56;
 const LIST = 320;
 /** From this width on the plan shares the row with a table. */
 const SHARED = 900;
+/** A plan lower than the table beside it leaves room under itself, so what the colours mean goes there. */
+const FLAT = 330;
+/** The stops of a trip scroll inside this height at least. */
+const STOPS = 340;
 
 /** The first replay of the sample is the only motion nobody asked for, and it happens once. */
 let shown = false;
@@ -59,7 +65,7 @@ export function Stage({ counted }: { counted: Counted }) {
   const { t, f } = useT();
   const { shift, input, result, aisleNames, opened } = counted;
   const trip = useStore((s) => s.trip);
-  const nothing = result.metres.walked - result.metres.best < NOTHING;
+  const nothing = isNothing(result.metres);
   const wanted = useStore((s) => s.view);
   // With nothing to save the two views are the same drawing, so there is no switch.
   const view = nothing && trip === null ? "walked" : wanted;
@@ -88,9 +94,11 @@ export function Stage({ counted }: { counted: Counted }) {
   });
 
   const chosen = trip === null ? null : { tour: input.tours[trip], r: result.tours[trip] };
-  const full = chosen ? { walked: chosen.r.walked, best: chosen.r.best, wasted: chosen.r.walked - chosen.r.best } : { walked: result.metres.walked, best: result.metres.best, wasted: result.metres.walked - result.metres.best };
-  const now = chosen ? full : shift.metresAt(replay.time);
   const u = useUnit(counted);
+  // Trips are in whole metres. At the end of the replay the counters are the headline's own numbers, not another sum of the same steps.
+  const all = chosen ? chosen.r : result.metres;
+  const full = trip === null ? asShown(all, u.grain) : tripTotals(result)[trip];
+  const now = chosen || replay.time >= t1 ? full : asShown(shift.metresAt(replay.time), u.grain);
   const q = (m: number) => (chosen ? f.metres(m, "m") : u.q(m));
   const best = view === "best";
 
@@ -100,6 +108,7 @@ export function Stage({ counted }: { counted: Counted }) {
   const [plan, setPlan] = useState<{ width: number; height: number } | null>(null);
   const list = room !== null && room.width >= SHARED;
   const width = room && list ? room.width - GAP - LIST : room?.width;
+  const flat = list && plan !== null && plan.height < FLAT;
 
   // The replay leaves the door before the first pick, but the log has no such moment.
   const { spanStart: first, spanEnd: last } = result.counts;
@@ -135,15 +144,39 @@ export function Stage({ counted }: { counted: Counted }) {
 
   return (
     <section id="floor" className="mt-5" aria-label={t.check.floor}>
-      <div ref={box} className="relative">
-        <div style={{ width }}>
+      {!(nothing && trip === null) && (
+        <Segmented<View>
+          large
+          label={t.view.label}
+          value={view}
+          onChange={setView}
+          className="mb-3"
+          options={[
+            { value: "walked", label: t.view.walked },
+            { value: "best", label: t.view.best },
+          ]}
+        />
+      )}
+      {/* Both stand in the one cell of the grid, so it is as high as the higher of the two. The plan keeps its own width inside the left part. */}
+      <div ref={box} className="grid grid-cols-[minmax(0,1fr)]">
+        <div className="col-start-1 row-start-1" style={{ width }}>
           {room && <Floor shift={shift} aisleNames={aisleNames} view={view} time={replay.time} selectedTour={trip} labels={labels} maxHeight={room.maxHeight} onSize={setPlan} className="w-full" />}
+          {flat && (
+            <div className="mt-3" style={{ width: plan.width }}>
+              {about}
+            </div>
+          )}
         </div>
         {list && plan && room && (
-          <div className="absolute top-0 flex flex-col justify-between gap-4" style={{ left: plan.width + GAP, width: room.width - plan.width - GAP, height: plan.height }}>
-            {trip !== null && about}
-            <div className={cn("flex min-h-0 flex-col", trip !== null && "grow")}>{trip === null ? <Places counted={counted} both={room.width - plan.width - GAP >= 340} /> : <TripStops key={trip} counted={counted} trip={trip} />}</div>
-            {trip === null && about}
+          <div
+            className="col-start-1 row-start-1 flex flex-col justify-between gap-4 self-start"
+            style={{ marginLeft: plan.width + GAP, minHeight: flat ? undefined : plan.height, height: trip === null ? undefined : flat ? STOPS : plan.height }}
+          >
+            {trip !== null && !flat && about}
+            <div className={cn("flex min-h-0 flex-col", trip !== null && "grow")}>
+              {trip === null ? <Places counted={counted} view={view} both={room.width - plan.width - GAP >= 340} /> : <TripStops key={`${trip} ${view}`} counted={counted} trip={trip} view={view} />}
+            </div>
+            {trip === null && !flat && about}
           </div>
         )}
       </div>
@@ -190,7 +223,7 @@ export function Stage({ counted }: { counted: Counted }) {
           </button>
           <dl className="flex shrink-0 gap-x-7 max-sm:order-first max-sm:w-full sm:ml-2">
             <Counter label={best ? t.counter.best : t.counter.walked} now={q(best ? now.best : now.walked)} full={q(full.walked)} />
-            {!(nothing && !chosen) && <Counter label={best ? t.counter.saved : t.counter.wasted} now={q(now.wasted)} full={q(full.wasted)} sign={best ? "−" : undefined} waste={!best && full.wasted >= NOTHING} />}
+            {!(nothing && !chosen) && <Counter label={best ? t.counter.saved : t.counter.wasted} now={q(now.wasted)} full={q(full.wasted)} sign={best ? "−" : undefined} waste={!best && !isNothing(all)} />}
           </dl>
         </div>
       </div>

@@ -2,11 +2,10 @@ import type { ReactNode } from "react";
 import { unread } from "../cause";
 import type { Counted } from "../data";
 import { fill, Rich, useT } from "../i18n";
-import { CLOSE, MANY_LOST, moneyText, NOTHING, worth } from "../money";
+import { headline } from "../headline";
+import { MANY_LOST, moneyText } from "../money";
 import { pageTop, quickScroll } from "../scroll";
-import { useStore, type View } from "../store";
 import { Button } from "../ui/button";
-import { Segmented } from "../ui/toggle-group";
 import { DoubtLines } from "./doubts";
 import { HowCounted } from "./how-counted";
 import { Levers } from "./levers";
@@ -45,37 +44,25 @@ function Jump({ to, children }: { to: string; children: ReactNode }) {
 function Sentence({ counted }: { counted: Counted }) {
   const { t, f } = useT();
   const a = useAssumptions();
-  const view = useStore((s) => s.view);
-  const setView = useStore((s) => s.setView);
   const { metres, counts } = counted.result;
-  const { q } = useUnit(counted);
-  // The waste of a long walk can be short, so in the headline it picks its own unit.
-  const head = (m: number) => (metres.walked < 2000 ? q(m) : f.metres(m));
+  const { q, head, worth } = useUnit(counted);
   const wasted = metres.walked - metres.best;
-  const over = metres.best > 0 ? wasted / metres.best : 0;
-  const close = over < CLOSE;
-  const nothing = wasted < NOTHING;
-  const w = worth(wasted, counts.days, a);
+  const { first, second, nothing, over } = headline(t, f, counted.result);
+  const w = worth(wasted, a);
   const saved = metres.walked - metres.combined;
   const { opened } = counted;
   const lost = unread(counted);
   const many = lost / opened.rows > MANY_LOST;
 
   return (
-    <div data-headline className="grid gap-x-12 pt-4 lg:grid-cols-[minmax(0,1fr)_auto]">
+    <div data-headline className="pt-4">
       <h1 className="verdict max-sm:text-wrap sm:text-balance">
-        {nothing ? t.verdict.noneTitle(counts.days) : <Rich text={t.verdict.walked(counts.days)} parts={{ walked: <Qty q={head(metres.walked)} /> }} />}
+        <Rich text={first} parts={{ walked: <Qty q={head(metres.walked)} /> }} />
         <span className="block">
-          {nothing ? (
-            <Rich text={wasted < 0.5 ? t.verdict.noneZero : t.verdict.noneSize} parts={{ walked: <Qty q={head(metres.walked)} />, wasted: <Qty q={head(wasted)} /> }} />
-          ) : close ? (
-            <Rich text={t.verdict.close} parts={{ over: f.percent(Math.max(over, 0.001)) }} />
-          ) : (
-            <Rich text={t.verdict.wasted} parts={{ wasted: <Qty q={head(wasted)} className="text-waste" /> }} />
-          )}
+          <Rich text={second} parts={{ walked: <Qty q={head(metres.walked)} />, wasted: <Qty q={head(wasted)} className="text-waste" />, over }} />
         </span>
       </h1>
-      <div className="mt-3 grid gap-1 text-base text-quiet lg:col-span-2 lg:row-start-2">
+      <div className="mt-3 grid gap-1 text-base text-quiet">
         {many && (
           <p className="text-ink">
             {t.verdict.skipped(lost, opened.rows)}
@@ -87,7 +74,7 @@ function Sentence({ counted }: { counted: Counted }) {
         {!nothing && (
           <p>
             <Rich
-              text={moneyText(t, counts)}
+              text={moneyText(t, counts, counted.doubts)}
               parts={{
                 hours: <span className="whitespace-nowrap font-medium text-ink">{f.duration(w.seconds)}</span>,
                 speed: (
@@ -111,25 +98,12 @@ function Sentence({ counted }: { counted: Counted }) {
             />
           </p>
         )}
-        {saved - wasted > 100 && (
+        {saved - wasted > metres.walked * 0.01 && (
           <p>
             <Jump to="ways">{fill(nothing ? t.verdict.moreNone : t.verdict.more, { saved: q(saved).text })}</Jump>
           </p>
         )}
       </div>
-      {!nothing && (
-        <Segmented<View>
-          large
-          label={t.view.label}
-          value={view}
-          onChange={setView}
-          className="max-lg:mt-2 lg:col-start-2 lg:row-start-1 lg:mb-1 lg:self-end"
-          options={[
-            { value: "walked", label: t.view.walked },
-            { value: "best", label: t.view.best },
-          ]}
-        />
-      )}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { DEFAULT_PARAMS, type AuditParams } from "../engine/types";
 import { data, hasLocation, locationColumns, ReadFailure, type Counted, type Opened, type Preview, type ReadCode, type Settings, type Work } from "./data";
-import type { Assumptions } from "./money";
+import { mostRate, type Assumptions } from "./money";
 import { hadFile, recall, remember, setHadFile } from "./remember";
 
 export type Screen = "work" | "verdict" | "check" | "error" | "report";
@@ -15,7 +15,7 @@ function savedAssumptions(): Partial<Assumptions> {
   const own: Partial<Assumptions> = {};
   for (const k of ["speed", "days", "rate"] as const) if (typeof s[k] === "number" && Number.isFinite(s[k]) && s[k] > 0) own[k] = s[k];
   // A rate means nothing without its currency.
-  if (own.rate !== undefined && CURRENCIES.includes(s.currency ?? "")) own.currency = s.currency;
+  if (own.rate !== undefined && CURRENCIES.includes(s.currency ?? "") && own.rate <= mostRate(s.currency!)) own.currency = s.currency;
   else delete own.rate;
   return own;
 }
@@ -45,8 +45,8 @@ interface State {
   start(wanted?: string): Promise<void>;
   /** Files are read one at a time. With several, the first is opened. */
   openFile(file: File, more?: boolean): Promise<void>;
-  /** Another sheet of the workbook on the check screen. */
-  openSheet(sheet: string): Promise<void>;
+  /** Other sheets of the workbook on the check screen. */
+  openSheets(sheets: string[]): Promise<void>;
   openSample(): Promise<void>;
   /** Back to "Check the reading" for the log on screen. */
   recheck(): Promise<void>;
@@ -174,17 +174,17 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
-    async openSheet(sheet) {
+    async openSheets(sheets) {
       const { opened } = get();
       if (!opened) return;
       const mine = ++job;
       endRecount();
       set({ screen: "work", work: { file: opened.fileName, at: null } });
       try {
-        const next = await data.openSheet(opened, sheet, (at) => mine === job && set((s) => ({ work: { ...s.work, at } })));
+        const next = await data.openSheets(opened, sheets, (at) => mine === job && set((s) => ({ work: { ...s.work, at } })));
         if (await take(next, mine)) set({ screen: "check" });
       } catch (e) {
-        if (mine === job) set({ screen: "error", error: { code: e instanceof ReadFailure ? e.code : "unknown", file: `${opened.fileName}, ${sheet}` } });
+        if (mine === job) set({ screen: "error", error: { code: e instanceof ReadFailure ? e.code : "unknown", file: `${opened.fileName}, ${sheets.join(", ")}` } });
       }
     },
 

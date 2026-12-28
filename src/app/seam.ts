@@ -104,8 +104,8 @@ export interface Source {
   id: string;
   /** null: the made-up warehouse. */
   file: File | null;
-  /** One sheet of a workbook, when the person chose it. */
-  sheet?: string;
+  /** The sheets of a workbook the person chose. */
+  sheet?: string[];
 }
 
 /** A count before the drawing is made from it. Plain data, so it can cross from a worker. */

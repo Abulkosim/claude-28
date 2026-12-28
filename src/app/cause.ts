@@ -28,14 +28,14 @@ export function leftOut({ issues, doubts, lost }: { issues: Issue[]; doubts: Dou
   // A quantity we couldn't read still counts as one pick.
   const said = issues.reduce((n, i) => (i.kind === "bad-quantity" ? n : n + i.count), 0);
   const of = (kind: Doubt["kind"]) => doubts.find((d) => d.kind === kind)?.n ?? 0;
-  const [returns, stray, filtered] = [of("returns"), of("stray-dates"), of("rows-filtered")];
-  return { returns, stray, filtered, other: Math.max(0, lost - said - returns - stray - filtered) };
+  const [returns, stray, filtered, copies] = [of("returns"), of("stray-dates"), of("rows-filtered"), of("repeated-rows")];
+  return { returns, stray, filtered, copies, other: Math.max(0, lost - said - returns - stray - filtered - copies) };
 }
 
 /** Rows that nobody left out on purpose. */
 export const unread = (c: { issues: Issue[]; doubts: Doubt[]; lost: number }) => {
-  const { returns, stray, filtered } = leftOut(c);
-  return Math.max(0, c.lost - returns - stray - filtered);
+  const { returns, stray, filtered, copies } = leftOut(c);
+  return Math.max(0, c.lost - returns - stray - filtered - copies);
 };
 
 /** Share of the rows with a location that have a place on the floor. A handful of odd codes can sit on most of the rows. */

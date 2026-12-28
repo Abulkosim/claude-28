@@ -3,7 +3,7 @@ import { Floor, hasDates, type Counted, type FloorLabels, type Mark, type Previe
 import { NB, type Quantity } from "../format";
 import { fill, useT, type Dict } from "../i18n";
 import type { FloorParams } from "../../engine/types";
-import { assumed, NOTHING, unitFor, type Assumptions } from "../money";
+import { assumed, grainOf, isNothing, mostRate, said, unitFor, USUAL, worth, type Assumptions } from "../money";
 import { CURRENCIES, useStore } from "../store";
 import { cn } from "../ui/cn";
 import { NumberField } from "../ui/number-field";
@@ -78,10 +78,10 @@ export function AssumeFields({ only }: { only?: "speed" | "rate" | "days" }) {
       {(!only || only === "rate") && (
         <>
           <Field label={t.assume.rate}>
-            <NumberField className={width} label={t.assume.rate} value={a.rate} min={0.5} max={10_000_000} step={a.rate >= 1000 ? 500 : 1} onChange={(rate) => assume({ rate, currency: a.currency })} />
+            <NumberField className={width} label={t.assume.rate} value={a.rate} min={0.5} max={mostRate(a.currency)} step={a.rate >= 1000 ? 500 : 1} onChange={(rate) => assume({ rate, currency: a.currency })} />
           </Field>
           <Field label={t.assume.currency}>
-            <Select className={width} label={t.assume.currency} value={a.currency} onChange={(currency) => assume({ currency, rate: a.rate })} options={CURRENCIES.map((c) => ({ value: c, label: c }))} />
+            <Select className={width} label={t.assume.currency} value={a.currency} onChange={(currency) => assume({ currency, rate: a.rate > mostRate(currency) ? USUAL[currency] : a.rate })} options={CURRENCIES.map((c) => ({ value: c, label: c }))} />
           </Field>
         </>
       )}
@@ -132,8 +132,16 @@ export function useSizes(counted: Counted) {
       t.cut.short[trips.rule](counted.opened.headers[counted.settings.mapping.tour ?? -1] ?? "", trips.gapMin ?? 0),
     ]),
   });
-  // Every order from the door and back is a guess about the work, which the reader has to know.
-  return trips.rule === "orders" ? `${line}${f.gap}${t.counted.byOrder}` : line;
+  // What shared a cart is a guess about the work, which the reader has to know.
+  return trips.rule === "orders" ? `${line}${f.gap}${t.counted.byOrder}` : trips.rule === "orders-chained" ? `${line}${f.gap}${t.counted.tooLong}` : line;
+}
+
+/** What the walked metres rest on: it depends on what made the trips. */
+export function useBasis(counted: Counted) {
+  const { t, f } = useT();
+  const { rule } = counted.trips;
+  const { byOrder, joined, tooLong, byPause, atLeast } = t.counted;
+  return (rule === "orders" ? [byOrder, tooLong] : rule === "orders-chained" ? [joined, tooLong] : rule === "pauses" ? [byPause] : [atLeast]).join(f.gap);
 }
 
 /** What a cross aisle is called. Index 0 is the front, where the door is. */
@@ -154,7 +162,7 @@ export function useFloorLabels(crossAisles = 2): FloorLabels {
       describe: (d) => {
         if (!d.shift) return [t.check.floor, ...d.marks].join(", ");
         const m = fill(t.floor.describe(d.aisles, d.shift.trips), { walked: f.metres(d.shift.walked).text, best: f.metres(d.shift.best).text });
-        return `${m}${f.gap}${d.view === "best" ? t.floor.legendBest : d.shift.wasted < NOTHING ? t.floor.legendPlain : t.floor.legend}`;
+        return `${m}${f.gap}${d.view === "best" ? t.floor.legendBest : isNothing(d.shift) ? t.floor.legendPlain : t.floor.legend}`;
       },
     };
   }, [t, f, crossAisles]);
@@ -164,7 +172,18 @@ export function useFloorLabels(crossAisles = 2): FloorLabels {
 export const useUnit = (counted: Counted) => {
   const { f } = useT();
   const unit = unitFor(counted.result.metres.walked);
-  return { unit, name: f.units[unit], grain: unit === "km" ? 100 : 1, q: (m: number) => f.metres(m, unit) };
+  const grain = grainOf(counted.result.metres.walked);
+  const q = (m: number) => f.metres(m, unit, grain === 1000);
+  return {
+    unit,
+    name: f.units[unit],
+    grain,
+    q,
+    /** For a sentence: the waste of a long walk can be short, so it picks its own unit. */
+    head: (m: number) => (unit === "km" && Math.round(m) < 1000 ? f.metres(m, "m") : q(m)),
+    /** Hours and money of the metres as they are shown. */
+    worth: (m: number, a: Assumptions) => worth(said(m), counted.result.counts.days, a),
+  };
 };
 
 /** The empty plan, as far as the file has told us. */
